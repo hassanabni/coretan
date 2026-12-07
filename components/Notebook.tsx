@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AI_INK, drawAI, drawPaper, drawStroke, isAnimating } from "@/lib/render";
 import { contentBottom, inkLines, latestLine, leftEdge, nextBaseline } from "@/lib/layout";
 import { AIItem, ChatMsg, Page, PAGE_H, PAGE_W, pageH, Point, Stroke, Trigger, TutorReply } from "@/lib/types";
@@ -52,7 +52,11 @@ export default function Notebook() {
   const [heard, setHeard] = useState("");
   const [typed, setTyped] = useState("");
   const [error, setError] = useState("");
-  const [scale, setScale] = useState(0.6);
+  const [fitScale, setFitScale] = useState(0.6);
+  const [zoom, setZoom] = useState(1);
+  const scale = fitScale * zoom;
+  const [delMenu, setDelMenu] = useState(false);
+  const [delArmed, setDelArmed] = useState<"page" | "topic" | null>(null);
   const [viewH, setViewH] = useState(800);
   const [scrollInfo, setScrollInfo] = useState({ frac: 0, can: false });
   const [panelOpen, setPanelOpen] = useState(true);
@@ -61,7 +65,7 @@ export default function Notebook() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null); // the scrolling notebook
   const sheetRef = useRef<HTMLDivElement>(null); // full-height page box (canvas is sticky inside it)
-  const scrollGestureRef = useRef<{ id: number; y: number; top: number } | null>(null);
+  const scrollGestureRef = useRef<{ id: number; y: number; top: number; x: number; left: number } | null>(null);
   const lastPenAtRef = useRef(0);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -89,7 +93,7 @@ export default function Notebook() {
   const strokesAtCheckRef = useRef(0);
   const lastInkAtRef = useRef(0);
   const lastCallAtRef = useRef(0);
-  const undoRef = useRef<Map<string, { strokes: Stroke[]; ai: AIItem[] }[]>>(new Map());
+  const undoRef = useRef<Map<string, Pick<Page, "strokes" | "ai" | "h" | "bg" | "bgRect">[]>>(new Map());
   const recogRef = useRef<SR>(null);
   const speakingRef = useRef(false);
   const utterBuf = useRef("");
@@ -123,7 +127,7 @@ export default function Notebook() {
     if (!el) return;
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
-      setScale(Math.max(0.2, Math.min((r.width - 16) / PAGE_W, (r.height - 16) / PAGE_H))); // a whole sheet fits on screen
+      setFitScale(Math.max(0.2, Math.min((r.width - 16) / PAGE_W, (r.height - 16) / PAGE_H))); // a whole sheet fits on screen
       setViewH(r.height);
     });
     ro.observe(el);
@@ -139,6 +143,71 @@ export default function Notebook() {
     setScrollInfo({ frac: max > 0 ? w.scrollTop / max : 0, can: max > 4 });
   };
   useEffect(() => { const t = setTimeout(syncScroll, 50); return () => clearTimeout(t); }, [pages, pi, scale, viewH]);
+
+  /* ---------- zoom: toolbar buttons (pencil) or two-finger pinch ---------- */
+  const zoomRef = useRef(zoom); zoomRef.current = zoom;
+  const ZMIN = 0.6, ZMAX = 3;
+  // keep the page point under the fingers / screen centre fixed while the scale changes
+  const zoomAnchor = useRef<{ px: number; py: number; sx: number; sy: number } | null>(null);
+  const applyAnchor = () => {
+    const a = zoomAnchor.current, w = wrapRef.current, sh = sheetRef.current;
+    if (!a || !w || !sh) return;
+    const k = sh.getBoundingClientRect().width / PAGE_W;
+    w.scrollLeft = sh.offsetLeft + a.px * k - a.sx;
+    w.scrollTop = sh.offsetTop + a.py * k - a.sy;
+  };
+  useLayoutEffect(() => { applyAnchor(); dirtyRef.current = true; syncScroll(); }, [scale]);
+  const zoomAt = (z: number, cx: number, cy: number) => {
+    const w = wrapRef.current, sh = sheetRef.current;
+    if (!w || !sh) return;
+    const nz = Math.max(ZMIN, Math.min(ZMAX, z));
+    const r = sh.getBoundingClientRect(), wr = w.getBoundingClientRect(), k = r.width / PAGE_W;
+    zoomAnchor.current = { px: (cx - r.left) / k, py: (cy - r.top) / k, sx: cx - wr.left, sy: cy - wr.top };
+    if (nz === zoomRef.current) applyAnchor(); else setZoom(nz);
+  };
+  const zoomButton = (f: number) => {
+    const w = wrapRef.current;
+    if (!w) return;
+    const wr = w.getBoundingClientRect();
+    zoomAt(f === 0 ? 1 : zoomRef.current * f, wr.left + wr.width / 2, wr.top + wr.height / 2);
+  };
+  const touchesRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ d0: number; z0: number; px: number; py: number } | null>(null);
+  const pinchInfo = () => {
+    const [a, b] = [...touchesRef.current.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  };
+
+  /* ---------- delete: the page you're looking at, or the whole topic ---------- */
+  const visibleSheet = () => {
+    const w = wrapRef.current, sh = sheetRef.current, p = pagesRef.current[piRef.current];
+    if (!w || !sh || !p) return 0;
+    const k = sh.getBoundingClientRect().width / PAGE_W;
+    const y = (w.scrollTop + w.clientHeight / 2 - sh.offsetTop) / k;
+    return Math.max(0, Math.min(Math.ceil(pageH(p) / PAGE_H) - 1, Math.floor(y / PAGE_H)));
+  };
+  const deleteSheet = (k: number) => {
+    const y0 = k * PAGE_H, y1 = y0 + PAGE_H;
+    const midY = (a: AIItem) => (a.kind === "mark" || a.kind === "graph" ? a.y + a.h / 2 : a.y);
+    const strokeY = (st: Stroke) => { let lo = Infinity, hi = -Infinity; for (const q of st.points) { lo = Math.min(lo, q[1]); hi = Math.max(hi, q[1]); } return (lo + hi) / 2; };
+    updatePage((p) => {
+      const H = pageH(p);
+      const strokes = p.strokes.filter((st) => { const y = strokeY(st); return y < y0 || y >= y1; })
+        .map((st) => (strokeY(st) >= y1 ? { ...st, points: st.points.map(([x, y, pr]) => [x, y - PAGE_H, pr] as Point) } : st));
+      const ai = p.ai.filter((a) => { const y = midY(a); return y < y0 || y >= y1; })
+        .map((a) => (midY(a) >= y1 ? { ...a, y: a.y - PAGE_H } : a));
+      const bgHere = p.bgRect && p.bgRect.y + p.bgRect.h / 2 >= y0 && p.bgRect.y + p.bgRect.h / 2 < y1;
+      return { ...p, strokes, ai, h: Math.max(PAGE_H, H - PAGE_H), bg: bgHere ? null : p.bg, bgRect: bgHere ? null : p.bgRect };
+    });
+    versionRef.current++;
+    checkedVersionRef.current = versionRef.current;
+  };
+  const deleteTopic = () => {
+    const n = pagesRef.current.length, i0 = piRef.current;
+    undoRef.current.delete(pagesRef.current[i0].id);
+    setPages((ps) => (ps.length > 1 ? ps.filter((_, i) => i !== i0) : [newPage()]));
+    setPi(Math.max(0, Math.min(i0, n - 2)));
+  };
 
   // floating scroll handle: drag it (pencil or finger) to move through the topic, or tap the arrows
   const THUMB = 52;
@@ -205,7 +274,7 @@ export default function Notebook() {
   /* ---------- page mutation helpers ---------- */
   const pushUndo = (p: Page) => {
     const st = undoRef.current.get(p.id) ?? [];
-    st.push({ strokes: p.strokes, ai: p.ai });
+    st.push({ strokes: p.strokes, ai: p.ai, h: p.h, bg: p.bg, bgRect: p.bgRect });
     if (st.length > 60) st.shift();
     undoRef.current.set(p.id, st);
   };
@@ -221,7 +290,7 @@ export default function Notebook() {
     const st = undoRef.current.get(p.id);
     const prev = st?.pop();
     if (!prev) return;
-    setPages((ps) => ps.map((q, i) => (i === piRef.current ? { ...q, strokes: prev.strokes, ai: prev.ai } : q)));
+    setPages((ps) => ps.map((q, i) => (i === piRef.current ? { ...q, ...prev } : q)));
     versionRef.current++;
   };
 
@@ -260,12 +329,26 @@ export default function Notebook() {
 
   const onPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
+    if (e.pointerType === "touch" && Math.max(e.width || 0, e.height || 0) <= 40) {
+      touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touchesRef.current.size === 2) {
+        // two fingers = pinch zoom: cancel any finger scroll / finger stroke that just started
+        scrollGestureRef.current = null;
+        if (drawingRef.current && activePtrRef.current !== null && touchesRef.current.has(activePtrRef.current)) { drawingRef.current = null; activePtrRef.current = null; dirtyRef.current = true; }
+        const { d, mx, my } = pinchInfo();
+        const sh = sheetRef.current!.getBoundingClientRect(), k = sh.width / PAGE_W;
+        pinchRef.current = { d0: Math.max(10, d), z0: zoomRef.current, px: (mx - sh.left) / k, py: (my - sh.top) / k };
+        try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch {}
+        return;
+      }
+      if (touchesRef.current.size > 2) return;
+    }
     // Pencil-only: one finger scrolls the notebook (palms, i.e. big touches, and touches right after
     // the pencil was writing are ignored so a resting hand doesn't scroll the page)
     if (e.pointerType === "touch" && penOnlyRef.current) {
       const palm = Math.max(e.width || 0, e.height || 0) > 40;
       if (!palm && e.isPrimary && activePtrRef.current === null && Date.now() - lastPenAtRef.current > 400 && wrapRef.current) {
-        scrollGestureRef.current = { id: e.pointerId, y: e.clientY, top: wrapRef.current.scrollTop };
+        scrollGestureRef.current = { id: e.pointerId, y: e.clientY, top: wrapRef.current.scrollTop, x: e.clientX, left: wrapRef.current.scrollLeft };
         try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch {}
       }
       return;
@@ -286,10 +369,22 @@ export default function Notebook() {
     drawingRef.current = { id: uid(), points: [pt], color, size: 5 };
   };
   const onPointerMove = (e: React.PointerEvent) => {
+    if (touchesRef.current.has(e.pointerId)) touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pz = pinchRef.current;
+    if (pz && touchesRef.current.has(e.pointerId)) {
+      if (touchesRef.current.size < 2) return;
+      const { d, mx, my } = pinchInfo();
+      const w = wrapRef.current!, wr = w.getBoundingClientRect();
+      zoomAnchor.current = { px: pz.px, py: pz.py, sx: mx - wr.left, sy: my - wr.top }; // also pans with the fingers
+      const nz = Math.max(ZMIN, Math.min(ZMAX, pz.z0 * (d / pz.d0)));
+      if (Math.abs(nz - zoomRef.current) < 0.005) applyAnchor(); else setZoom(nz);
+      return;
+    }
     const sg = scrollGestureRef.current;
     if (sg && e.pointerId === sg.id) {
       if (activePtrRef.current !== null) { scrollGestureRef.current = null; return; } // pencil started: stop scrolling
       wrapRef.current!.scrollTop = sg.top - (e.clientY - sg.y);
+      wrapRef.current!.scrollLeft = sg.left - (e.clientX - sg.x);
       return;
     }
     if (e.pointerId !== activePtrRef.current) return; // palms, hovering pencil, other fingers
@@ -308,6 +403,10 @@ export default function Notebook() {
     }
   };
   const onPointerUp = (e: React.PointerEvent) => {
+    if (touchesRef.current.delete(e.pointerId) && pinchRef.current) {
+      if (touchesRef.current.size < 2) { pinchRef.current = null; touchesRef.current.clear(); }
+      return;
+    }
     if (scrollGestureRef.current?.id === e.pointerId) { scrollGestureRef.current = null; return; }
     if (e.pointerId !== activePtrRef.current) return; // a palm lifting must not end the pen stroke
     if (e.pointerType === "pen") lastPenAtRef.current = Date.now();
@@ -691,10 +790,10 @@ export default function Notebook() {
   return (
     <div className="h-dvh w-full flex flex-col bg-[#eef0f3] text-zinc-900 select-none">
       {/* top bar */}
-      <header className="flex items-center gap-2 px-3 py-2 bg-white/80 backdrop-blur border-b border-zinc-200 flex-wrap">
+      <header className="relative z-30 flex items-center gap-2 px-3 py-2 bg-white/80 backdrop-blur border-b border-zinc-200 flex-wrap">
         <div className="flex items-center gap-2 mr-2">
           <span className="text-2xl" style={{ fontFamily: "var(--font-hand)" }}>Coretan</span>
-          <span className="hidden md:inline text-xs text-zinc-500">your AI maths buddy, inside your notebook</span>
+          <span className="hidden 2xl:inline text-xs text-zinc-500">your AI maths buddy, inside your notebook</span>
         </div>
         <div className="flex items-center gap-1">
           {PEN_COLORS.map((c) => (
@@ -707,6 +806,34 @@ export default function Notebook() {
           <Btn onClick={() => { if (confirmClear()) { updatePage((p) => ({ ...p, strokes: [], ai: [] })); versionRef.current++; checkedVersionRef.current = versionRef.current; } }}>Clear</Btn>
         </div>
         <div className="flex items-center gap-1">
+          <div className="relative">
+            <Btn on={delMenu} onClick={() => { setDelMenu((o) => !o); setDelArmed(null); }} title="Delete a page or this topic">🗑 Delete</Btn>
+            {delMenu && (
+              <div className="absolute left-0 top-12 z-40 w-64 rounded-2xl bg-white border border-zinc-200 shadow-xl p-2 space-y-1">
+                {(() => {
+                  const k = visibleSheet(), total = Math.ceil(pageH(pages[pi] ?? newPage()) / PAGE_H);
+                  return (
+                    <button onClick={() => { if (delArmed === "page") { deleteSheet(k); setDelMenu(false); setDelArmed(null); } else setDelArmed("page"); }}
+                      className={`w-full text-left px-3 py-2.5 rounded-xl text-sm ${delArmed === "page" ? "bg-red-600 text-white" : "hover:bg-zinc-100"}`}>
+                      {delArmed === "page" ? "Tap again to delete" : `Delete page ${k + 1}${total > 1 ? ` of ${total}` : ""}`}
+                      <div className={`text-xs ${delArmed === "page" ? "text-red-100" : "text-zinc-500"}`}>The page you&apos;re looking at. Undo can bring it back.</div>
+                    </button>
+                  );
+                })()}
+                <button onClick={() => { if (delArmed === "topic") { deleteTopic(); setDelMenu(false); setDelArmed(null); } else setDelArmed("topic"); }}
+                  className={`w-full text-left px-3 py-2.5 rounded-xl text-sm ${delArmed === "topic" ? "bg-red-600 text-white" : "hover:bg-zinc-100"}`}>
+                  {delArmed === "topic" ? "Tap again to delete the topic" : `Delete topic "${topicName(pages[pi], pi)}"`}
+                  <div className={`text-xs ${delArmed === "topic" ? "text-red-100" : "text-zinc-500"}`}>All its pages. This can&apos;t be undone.</div>
+                </button>
+                <button onClick={() => { setDelMenu(false); setDelArmed(null); }} className="w-full px-3 py-2 rounded-xl text-sm text-zinc-500 hover:bg-zinc-100">Cancel</button>
+              </div>
+            )}
+          </div>
+          <div className="flex items-center gap-1">
+            <Btn onClick={() => zoomButton(1 / 1.25)} title="Zoom out (or pinch with two fingers)">−</Btn>
+            <Btn onClick={() => zoomButton(0)} title="Reset zoom">{Math.round(zoom * 100)}%</Btn>
+            <Btn onClick={() => zoomButton(1.25)} title="Zoom in (or pinch with two fingers)">+</Btn>
+          </div>
           <Btn onClick={() => fileRef.current?.click()} title="Upload a photo of your homework">📷 Homework</Btn>
           <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) addHomework(f); e.target.value = ""; }} />
         </div>
@@ -736,7 +863,7 @@ export default function Notebook() {
       <div className="flex-1 flex min-h-0">
         {/* page */}
         <div className="flex-1 min-w-0 relative">
-        <div ref={wrapRef} id="notebook-scroll" data-scroll className="absolute inset-0 overflow-y-auto overflow-x-hidden no-scrollbar" style={{ touchAction: "pan-y" }} onScroll={() => { dirtyRef.current = true; syncScroll(); }}>
+        <div ref={wrapRef} id="notebook-scroll" data-scroll className="absolute inset-0 overflow-auto no-scrollbar" style={{ touchAction: "pan-y" }} onScroll={() => { dirtyRef.current = true; syncScroll(); }}>
           <div ref={sheetRef} className="relative mx-auto my-2 rounded-md shadow-[0_6px_30px_rgba(0,0,0,0.12)] bg-[#fffdf7]"
             style={{ width: PAGE_W * scale, height: pageH(pages[pi] ?? newPage()) * scale }}>
           <canvas

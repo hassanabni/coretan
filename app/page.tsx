@@ -1,5 +1,5 @@
-import Notebook from "@/components/Notebook";
+import ClientNotebook from "@/components/ClientNotebook";
 
 export default function Home() {
-  return <Notebook />;
+  return <ClientNotebook />;
 }

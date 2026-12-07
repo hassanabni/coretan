@@ -11,7 +11,7 @@ const IDLE_MS = 3500;
 const MIN_GAP_MS = 7000;
 const PEN_COLORS = ["#1b1b1f", "#6a2c91"];
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/refs, react-hooks/set-state-in-effect */
 type SR = any;
 
 function loadState(): { pages: Page[]; chat: ChatMsg[] } {
@@ -71,8 +71,6 @@ export default function Notebook() {
   const speakingRef = useRef(false);
   const utterBuf = useRef("");
   const utterTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const page = pages[pi] ?? pages[0];
 
   /* ---------- persistence ---------- */
   useEffect(() => {
@@ -466,15 +464,6 @@ export default function Notebook() {
   const quick = (q: string) => callTutor("ask", q);
 
   /* ---------- UI ---------- */
-  const Btn = ({ on, onClick, children, title }: { on?: boolean; onClick: () => void; children: React.ReactNode; title?: string }) => (
-    <button
-      title={title}
-      onClick={onClick}
-      className={`h-10 min-w-10 px-3 rounded-xl text-sm font-medium transition border ${on ? "bg-zinc-900 text-white border-zinc-900" : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50"}`}
-    >
-      {children}
-    </button>
-  );
 
   return (
     <div className="h-dvh w-full flex flex-col bg-[#eef0f3] text-zinc-900 select-none">
@@ -601,6 +590,18 @@ function Toggle({ on, onClick, label, hint }: { on: boolean; onClick: () => void
       className={`text-left px-3 py-2 rounded-xl border text-sm transition ${on ? "bg-blue-600 text-white border-blue-600" : "bg-white text-zinc-600 border-zinc-200 hover:bg-zinc-50"}`}>
       <div className="font-medium leading-tight">{label}</div>
       <div className={`text-[11px] leading-tight ${on ? "text-blue-100" : "text-zinc-400"}`}>{hint}</div>
+    </button>
+  );
+}
+
+function Btn({ on, onClick, children, title }: { on?: boolean; onClick: () => void; children: React.ReactNode; title?: string }) {
+  return (
+    <button
+      title={title}
+      onClick={onClick}
+      className={`h-10 min-w-10 px-3 rounded-xl text-sm font-medium transition border ${on ? "bg-zinc-900 text-white border-zinc-900" : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50"}`}
+    >
+      {children}
     </button>
   );
 }

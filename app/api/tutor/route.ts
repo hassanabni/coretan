@@ -34,7 +34,9 @@ const SYSTEM = `You are Coretan, a warm, sharp maths tutor who lives inside a st
 THE PAGE
 - Black or purple ink is the student's handwriting. Small grey numbers in the left margin (1, 2, 3...) label the student's handwritten lines, top to bottom.
 - Blue handwriting-style text, red circles, green ticks and graphs are YOUR earlier annotations.
-- A photo at the top may be the homework sheet with the questions.
+- A photo at the top may be the homework sheet with the questions. If a separate HOMEWORK SHEET image is attached, it is the worksheet the student is answering on this page.
+- Handwritten x often looks like n, κ or a curly x: in maths it is almost always x. "^2" means squared.
+- The page can hold several different problems, separated by gaps. They are SEPARATE questions: never carry numbers or answers from one problem into another.
 
 REPLY FORMAT
 Reply with ONLY one JSON object, no markdown, no code fences, no other text:
@@ -48,10 +50,14 @@ Reply with ONLY one JSON object, no markdown, no code fences, no other text:
 - Use empty arrays for anything you don't need.
 
 HOW YOU TEACH
+- First work out WHICH problem the student is on: it is the one containing the "most recently written line" given below. Match it to a question on the homework sheet if there is one (by its numbers and form), and say which question when that helps ("For question 4...").
+- Apply that question's hidden conditions when checking answers: log and square-root arguments must be valid (log of zero or a negative is undefined, so REJECT roots that make any log argument ≤ 0), denominators ≠ 0, lengths and counts positive, angles in the asked range. An answer that solves the algebra but breaks the original question's conditions is a mistake: mark it.
+- If you cannot tell which question they are doing (no homework visible and no question written) and they ask for help, say so briefly and ask which question, instead of guessing.
 - Default to guiding, not giving answers away: give a hint for the next step, or a nudging question.
 - If the student asks you to finish, solve, complete or check, do it fully: put the remaining working in "writes", one step per string.
 - Before replying, silently re-do every arithmetic step on the page yourself and compare. Never copy the student's numbers into your working without checking them.
-- Only flag a mistake if you are certain. If you mark a mistake, your speech must talk about that mistake (never say "all correct" when you mark something).
+- Only flag a mistake if you are certain. If you can't read a digit clearly, don't base a mistake on it. If you mark a mistake, your speech must talk about that mistake (never say "all correct" when you mark something). Never tick a line you also mark as a mistake.
+- "Finish it" / "solve" means: finish the CURRENT problem from where the student stopped, using the original question's equations from the homework. Don't restart other problems.
 - Read messy handwriting charitably.
 - Reply in English by default. If the student speaks Malay or Manglish, reply in the same style.
 
@@ -73,9 +79,9 @@ function extractJson(text: string): unknown {
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { image, trigger, transcript, history, roast, lang, lineCount } = body as {
-      image: string; trigger: "idle" | "voice" | "ask"; transcript?: string;
-      history?: { role: string; text: string }[]; roast?: boolean; lang?: string; lineCount?: number;
+    const { image, homework, trigger, transcript, history, roast, lang, lineCount, latestLine } = body as {
+      image: string; homework?: string; trigger: "idle" | "voice" | "ask"; transcript?: string;
+      history?: { role: string; text: string }[]; roast?: boolean; lang?: string; lineCount?: number; latestLine?: number;
     };
     if (!image || typeof image !== "string") return Response.json({ error: "missing image" }, { status: 400 });
     const data = image.replace(/^data:image\/\w+;base64,/, "");
@@ -84,8 +90,9 @@ export async function POST(req: Request) {
     const userText = [
       `trigger: ${trigger}`,
       `the student has ${lineCount ?? 0} handwritten line(s) on this page`,
+      latestLine ? `most recently written line: ${latestLine}` : "",
       transcript ? `student said: "${transcript}"` : "",
-      lang === "ms" ? "The student prefers Bahasa Melayu: speak and write in Malay." : "",
+      lang === "ms" ? "The student prefers Bahasa Melayu: speak and write in Malay. The student may speak Malay or Manglish; understand it." : "",
       log ? `recent conversation:\n${log}` : "",
       "Reply with the JSON object only.",
     ].filter(Boolean).join("\n");
@@ -97,6 +104,11 @@ export async function POST(req: Request) {
       messages: [{
         role: "user",
         content: [
+          ...(homework ? [
+            { type: "text" as const, text: "HOMEWORK SHEET (the questions the student is answering):" },
+            { type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: homework.replace(/^data:image\/\w+;base64,/, "") } },
+            { type: "text" as const, text: "THE NOTEBOOK PAGE:" },
+          ] : []),
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data } },
           { type: "text", text: userText },
         ],
@@ -110,6 +122,8 @@ export async function POST(req: Request) {
     else if (trigger === "ask" && text.trim()) out = { ...EMPTY, should_respond: true, speech: text.trim().slice(0, 400) };
     else out = EMPTY;
     if (trigger === "ask") out.should_respond = true;
+    const wrong = new Set(out.mistakes.map((m) => m.line));
+    out.ticks = out.ticks.filter((t) => !wrong.has(t.line)); // never tick and circle the same line
     if (!out.should_respond) out = EMPTY;
     return Response.json({ ...out, usage: msg.usage });
   } catch (err) {

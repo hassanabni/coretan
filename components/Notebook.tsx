@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AI_INK, drawAI, drawPaper, drawStroke, isAnimating } from "@/lib/render";
-import { contentBottom, inkLines, leftEdge, nextBaseline } from "@/lib/layout";
+import { contentBottom, inkLines, latestLine, leftEdge, nextBaseline } from "@/lib/layout";
 import { AIItem, ChatMsg, Page, PAGE_H, PAGE_W, Point, Stroke, Trigger, TutorReply } from "@/lib/types";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -11,6 +11,10 @@ const STORE_KEY = "coretan.v1";
 const IDLE_MS = 5000; // pause before the watcher looks
 const MIN_GAP_MS = 12000; // never check more often than this (saves API credits)
 const MIN_NEW_STROKES = 3; // only look again after real new writing
+// speech that is clearly meant for the tutor (EN + BM + Manglish)
+const DIRECT_RE = /\b(coretan|tutor|help|stuck|check|hint|solve|finish|graph|explain|tolong|bantu|semak|periksa|selesaikan|siapkan|habiskan|graf|lukis|petunjuk|cikgu|jawapan|ajar)\b/i;
+const QUESTION_RE = /\b(how|what|why|which|where|when|is this|is it|can you|could you|should i|do i|don'?t (understand|get)|confused|macam ?mana|camne|camana|bagaimana|apa|apakah|kenapa|mengapa|betul (tak|ke|kah)|salah (tak|ke)|tak (faham|paham|tahu|reti)|tidak faham|boleh|nak buat|soalan|berapa|cara)\b/i;
+
 const PEN_COLORS = ["#1b1b1f", "#6a2c91"];
 
 /* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/refs, react-hooks/set-state-in-effect */
@@ -63,6 +67,7 @@ export default function Notebook() {
   const settingsRef = useRef({ roast, lang, watching, voiceOn, listening });
   settingsRef.current = { roast, lang, watching, voiceOn, listening };
   const busyRef = useRef(false);
+  const idleAbortRef = useRef<AbortController | null>(null);
   const drawingRef = useRef<Stroke | null>(null);
   // "Pencil only" (like GoodNotes / Notability): once an Apple Pencil is used, fingers and palms never draw.
   const [penOnly, setPenOnly] = useState(() => typeof localStorage !== "undefined" && localStorage.getItem("coretan.penOnly") === "1");
@@ -255,6 +260,32 @@ export default function Notebook() {
     lastInkAtRef.current = Date.now();
   };
 
+  // iPad: Safari drops the "click" when a palm is resting on the screen, so pencil/finger taps on
+  // buttons fire on pointerup instead, and the late native click (if any) is swallowed.
+  useEffect(() => {
+    let downBtn: HTMLButtonElement | null = null, fired: HTMLButtonElement | null = null, firedAt = 0, synth = false;
+    const btnOf = (t: EventTarget | null) => (t instanceof Element ? (t.closest("button") as HTMLButtonElement | null) : null);
+    const down = (e: PointerEvent) => { downBtn = e.pointerType === "mouse" ? null : btnOf(e.target); };
+    const up = (e: PointerEvent) => {
+      if (e.pointerType === "mouse" || !downBtn) return;
+      const b = btnOf(document.elementFromPoint(e.clientX, e.clientY)) ?? btnOf(e.target);
+      if (b === downBtn && !b.disabled) { fired = b; firedAt = Date.now(); synth = true; b.click(); synth = false; }
+      downBtn = null;
+    };
+    const click = (e: MouseEvent) => {
+      if (synth) return;
+      if (fired && btnOf(e.target) === fired && Date.now() - firedAt < 800) { e.stopPropagation(); e.preventDefault(); fired = null; }
+    };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("pointerup", up, true);
+    document.addEventListener("click", click, true);
+    return () => {
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("pointerup", up, true);
+      document.removeEventListener("click", click, true);
+    };
+  }, []);
+
   // iPad Safari: stop the page from scrolling, zooming, selecting text or showing the magnifier
   // when a palm or finger rests anywhere outside the chat / text box.
   useEffect(() => {
@@ -305,7 +336,7 @@ export default function Notebook() {
 
   /* ---------- snapshot + tutor call ---------- */
   const snapshot = (p: Page): string => {
-    const k = 0.8; // 800x1120 is plenty to read handwriting and keeps requests cheap
+    const k = 1; // full 1000x1400: small handwritten digits need the resolution
     const c = document.createElement("canvas");
     c.width = PAGE_W * k; c.height = PAGE_H * k;
     const ctx = c.getContext("2d")!;
@@ -319,7 +350,7 @@ export default function Notebook() {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const l of inkLines(p.strokes)) ctx.fillText(String(l.n), 34, l.y + l.h / 2);
-    return c.toDataURL("image/jpeg", 0.75);
+    return c.toDataURL("image/jpeg", 0.85);
   };
 
   const applyReply = (r: TutorReply) => {
@@ -367,17 +398,32 @@ export default function Notebook() {
   };
 
   const callTutor = useCallback(async (trigger: Trigger, transcript?: string) => {
-    if (busyRef.current) return;
+    if (busyRef.current) {
+      // a button press / question must never be swallowed by a background check in flight
+      if (trigger === "ask" && idleAbortRef.current) { idleAbortRef.current.abort(); idleAbortRef.current = null; busyRef.current = false; }
+      else return;
+    }
     busyRef.current = true;
+    const ctrl = new AbortController();
+    if (trigger === "idle") idleAbortRef.current = ctrl;
     setBusy(trigger !== "idle");
     setError("");
     lastCallAtRef.current = Date.now();
     const p = pagesRef.current[piRef.current];
     const versionAtCall = versionRef.current;
     if (transcript && trigger === "ask") setChat((c) => [...c, { role: "student", text: transcript, at: Date.now() }]);
+    // the worksheet usually lives on an earlier page: send it along so the tutor knows the question
+    let homework: string | undefined;
+    if (!p.bg) {
+      const ps = pagesRef.current, i0 = piRef.current;
+      for (let i = i0 - 1; i >= 0 && !homework; i--) if (ps[i].bg) homework = ps[i].bg!;
+      for (let i = i0 + 1; i < ps.length && !homework; i++) if (ps[i].bg) homework = ps[i].bg!;
+    }
+    const lines = inkLines(p.strokes);
     try {
       const res = await fetch("/api/tutor", {
         method: "POST",
+        signal: ctrl.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           image: snapshot(p),
@@ -386,7 +432,9 @@ export default function Notebook() {
           history: chatRef.current.slice(-8).map(({ role, text }) => ({ role, text })),
           roast: settingsRef.current.roast,
           lang: settingsRef.current.lang,
-          lineCount: inkLines(p.strokes).length,
+          lineCount: lines.length,
+          latestLine: latestLine(p.strokes, lines),
+          homework,
         }),
       });
       const data = await res.json();
@@ -400,11 +448,15 @@ export default function Notebook() {
         say(r.speech);
       }
     } catch (e) {
+      if (ctrl.signal.aborted) return; // replaced by a direct question; that call owns the busy state now
       setError(e instanceof Error ? e.message : String(e));
       checkedVersionRef.current = versionAtCall; // don't hammer on failure
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (!ctrl.signal.aborted) {
+        if (idleAbortRef.current === ctrl) idleAbortRef.current = null;
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -451,9 +503,10 @@ export default function Notebook() {
         utterBuf.current = "";
         setHeard("");
         // only spend an API call on speech that sounds like it's meant for the tutor
-        const direct = /\b(coretan|tutor|help|stuck|tolong|check|hint|solve|finish|graph|explain)\b/i.test(text);
-        const question = /\b(how|what|why|which|where|when|is this|is it|can you|could you|should i|do i|don'?t (understand|get)|confused|macam mana|bagaimana|apa|kenapa|betul tak|tak faham)\b/i.test(text);
+        const direct = DIRECT_RE.test(text);
+        const question = QUESTION_RE.test(text);
         if (text.split(/\s+/).length >= 2 && (direct || question)) callTutor(direct ? "ask" : "voice", text);
+        else if (text) { setHeard(`${text}  (not a question, ignored)`); setTimeout(() => setHeard((h) => (h.startsWith(text) ? "" : h)), 2500); }
       }, 1300);
     };
     rec.onerror = (ev: any) => {

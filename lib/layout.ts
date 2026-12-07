@@ -12,28 +12,48 @@ function bbox(s: Stroke) {
   return { x0, y0, x1, y1 };
 }
 
-/** Group strokes into handwriting lines, numbered 1..N from top to bottom. */
+/** Group strokes into handwriting lines, numbered 1..N from top to bottom.
+ *  Strokes are clustered by their vertical centre (not their full height), so a
+ *  tall "d" or a "y" descender doesn't swallow the line underneath it. */
 export function inkLines(strokes: Stroke[]): InkLine[] {
-  const boxes = strokes.map(bbox).filter((b) => isFinite(b.x0)).sort((a, b) => (a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2);
-  const lines: { x0: number; y0: number; x1: number; y1: number }[] = [];
-  for (const b of boxes) {
-    const cy = (b.y0 + b.y1) / 2;
-    const tall = b.y1 - b.y0 > RULE * 1.6; // e.g. a long vertical stroke or bracket: attach, don't split
-    const hit = lines.find((l) => (cy >= l.y0 - 8 && cy <= l.y1 + 8) || (tall && b.y0 < l.y1 && b.y1 > l.y0));
-    if (hit) { hit.x0 = Math.min(hit.x0, b.x0); hit.y0 = Math.min(hit.y0, b.y0); hit.x1 = Math.max(hit.x1, b.x1); hit.y1 = Math.max(hit.y1, b.y1); }
-    else lines.push({ ...b });
+  const boxes = strokes.map(bbox).filter((b) => isFinite(b.x0)).map((b) => ({ ...b, cy: (b.y0 + b.y1) / 2, h: b.y1 - b.y0 }));
+  const normal = boxes.filter((b) => b.h <= RULE * 1.6).sort((a, b) => a.cy - b.cy);
+  const tall = boxes.filter((b) => b.h > RULE * 1.6); // brackets, long fraction bars: attach later
+  type L = { x0: number; y0: number; x1: number; y1: number; sum: number; n: number };
+  const lines: L[] = [];
+  const TOL = RULE * 0.42; // ~24px: centres closer than this to a line's mean centre belong to it
+  for (const b of normal) {
+    const l = lines[lines.length - 1];
+    if (l && Math.abs(b.cy - l.sum / l.n) < TOL) {
+      l.x0 = Math.min(l.x0, b.x0); l.y0 = Math.min(l.y0, b.y0); l.x1 = Math.max(l.x1, b.x1); l.y1 = Math.max(l.y1, b.y1);
+      l.sum += b.cy; l.n++;
+    } else lines.push({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, sum: b.cy, n: 1 });
   }
-  // merge lines that overlap a lot vertically (fractions, exponents)
-  lines.sort((a, b) => a.y0 - b.y0);
-  const merged: typeof lines = [];
-  for (const l of lines) {
-    const m = merged[merged.length - 1];
-    const overlap = m ? Math.min(m.y1, l.y1) - Math.max(m.y0, l.y0) : -1;
-    if (m && overlap > 0.5 * Math.min(m.y1 - m.y0, l.y1 - l.y0)) {
-      m.x0 = Math.min(m.x0, l.x0); m.y0 = Math.min(m.y0, l.y0); m.x1 = Math.max(m.x1, l.x1); m.y1 = Math.max(m.y1, l.y1);
-    } else merged.push({ ...l });
+  for (const b of tall) {
+    let best: L | null = null, d = Infinity;
+    for (const l of lines) { const dd = Math.abs(l.sum / l.n - b.cy); if (dd < d) { d = dd; best = l; } }
+    if (best) { best.x0 = Math.min(best.x0, b.x0); best.x1 = Math.max(best.x1, b.x1); }
+    else lines.push({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, sum: b.cy, n: 1 });
   }
-  return merged.map((l, i) => ({ n: i + 1, x: l.x0, y: l.y0, w: l.x1 - l.x0, h: l.y1 - l.y0 }));
+  lines.sort((a, b) => a.sum / a.n - b.sum / b.n);
+  // a line's box is its strokes' extent, but clipped so it doesn't overlap its neighbours much
+  return lines.map((l, i) => {
+    const prev = lines[i - 1], next = lines[i + 1];
+    const cy = l.sum / l.n;
+    const top = prev ? Math.max(l.y0, (prev.sum / prev.n + cy) / 2 - 4) : l.y0;
+    const bot = next ? Math.min(l.y1, (cy + next.sum / next.n) / 2 + 4) : l.y1;
+    return { n: i + 1, x: l.x0, y: top, w: l.x1 - l.x0, h: Math.max(20, bot - top) };
+  });
+}
+
+/** The line holding the most recently written stroke. */
+export function latestLine(strokes: Stroke[], lines: InkLine[]): number {
+  const s = strokes[strokes.length - 1];
+  if (!s || !lines.length) return 0;
+  const b = bbox(s), cy = (b.y0 + b.y1) / 2;
+  let best = lines[0];
+  for (const l of lines) if (Math.abs(l.y + l.h / 2 - cy) < Math.abs(best.y + best.h / 2 - cy)) best = l;
+  return best.n;
 }
 
 /** Lowest y used by anything on the page (ink, tutor annotations, homework photo). */

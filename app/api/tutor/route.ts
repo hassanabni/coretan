@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
+import { extractJson, salvage } from "@/lib/parse";
 
 export const maxDuration = 60;
 
@@ -71,13 +72,6 @@ WHEN TO STAY QUIET (should_respond)
 
 const ROAST = `\n\nROAST MODE IS ON: the student asked to be roasted. Be playfully savage, like a funny Malaysian older sibling ("Aiyo, you forgot the negative sign AGAIN?"). Tease the maths, never the person. Still be correct and still help.`;
 
-function extractJson(text: string): unknown {
-  const s = text.replace(/```(?:json)?/gi, "");
-  const a = s.indexOf("{"), b = s.lastIndexOf("}");
-  if (a < 0 || b <= a) return null;
-  try { return JSON.parse(s.slice(a, b + 1)); } catch { return null; }
-}
-
 export async function POST(req: Request) {
   try {
     const body = await req.json();
@@ -101,7 +95,7 @@ export async function POST(req: Request) {
 
     const msg = await client.messages.create({
       model: trigger === "ask" ? ASK_MODEL : MODEL,
-      max_tokens: trigger === "ask" ? 1500 : 700,
+      max_tokens: trigger === "ask" ? 3500 : 900, // "solve all 5" needs room; a cut-off reply can't be parsed
       system: SYSTEM + (roast ? ROAST : ""),
       messages: [{
         role: "user",
@@ -121,8 +115,12 @@ export async function POST(req: Request) {
     const parsed = Reply.safeParse(extractJson(text));
     let out: ReplyT;
     if (parsed.success) out = parsed.data;
-    else if (trigger === "ask" && text.trim()) out = { ...EMPTY, should_respond: true, speech: text.trim().slice(0, 400) };
-    else out = EMPTY;
+    else {
+      const rescued = salvage(text) as ReplyT | null;
+      if (rescued) out = rescued;
+      else if (trigger === "ask" && text.trim() && !text.trim().startsWith("{")) out = { ...EMPTY, should_respond: true, speech: text.trim().slice(0, 400) };
+      else out = trigger === "ask" ? { ...EMPTY, should_respond: true, speech: "Sorry, I got muddled there. Can you ask me again?" } : EMPTY;
+    }
     if (trigger === "ask") out.should_respond = true;
     const wrong = new Set(out.mistakes.map((m) => m.line));
     out.ticks = out.ticks.filter((t) => !wrong.has(t.line)); // never tick and circle the same line

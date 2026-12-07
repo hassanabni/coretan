@@ -54,6 +54,7 @@ export default function Notebook() {
   const [error, setError] = useState("");
   const [scale, setScale] = useState(0.6);
   const [viewH, setViewH] = useState(800);
+  const [scrollInfo, setScrollInfo] = useState({ frac: 0, can: false });
   const [panelOpen, setPanelOpen] = useState(true);
   const [loaded, setLoaded] = useState(false);
 
@@ -122,7 +123,7 @@ export default function Notebook() {
     if (!el) return;
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
-      setScale(Math.max(0.3, Math.min((r.width - 24) / PAGE_W, 1.25))); // fit width, scroll down
+      setScale(Math.max(0.2, Math.min((r.width - 16) / PAGE_W, (r.height - 16) / PAGE_H))); // a whole sheet fits on screen
       setViewH(r.height);
     });
     ro.observe(el);
@@ -131,6 +132,33 @@ export default function Notebook() {
 
   useEffect(() => { dirtyRef.current = true; }, [pages, pi, scale, viewH]);
   useEffect(() => { wrapRef.current?.scrollTo({ top: 0 }); }, [pi]); // new topic opens at the top
+  const syncScroll = () => {
+    const w = wrapRef.current;
+    if (!w) return;
+    const max = w.scrollHeight - w.clientHeight;
+    setScrollInfo({ frac: max > 0 ? w.scrollTop / max : 0, can: max > 4 });
+  };
+  useEffect(() => { const t = setTimeout(syncScroll, 50); return () => clearTimeout(t); }, [pages, pi, scale, viewH]);
+
+  // floating scroll handle: drag it (pencil or finger) to move through the topic, or tap the arrows
+  const THUMB = 52;
+  const handleDrag = useRef<{ id: number; y: number; top: number } | null>(null);
+  const onHandleDown = (e: React.PointerEvent) => {
+    e.preventDefault(); e.stopPropagation();
+    const w = wrapRef.current;
+    if (!w) return;
+    handleDrag.current = { id: e.pointerId, y: e.clientY, top: w.scrollTop };
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch {}
+  };
+  const onHandleMove = (e: React.PointerEvent) => {
+    const d = handleDrag.current, w = wrapRef.current;
+    if (!d || !w || d.id !== e.pointerId) return;
+    const track = w.clientHeight - 140 - THUMB; // the handle travels from the top to just above the arrows
+    const max = w.scrollHeight - w.clientHeight;
+    w.scrollTop = d.top + ((e.clientY - d.y) / Math.max(1, track)) * max;
+  };
+  const onHandleUp = (e: React.PointerEvent) => { if (handleDrag.current?.id === e.pointerId) handleDrag.current = null; };
+  const scrollBy = (dir: 1 | -1) => { const w = wrapRef.current; w?.scrollBy({ top: dir * w.clientHeight * 0.7, behavior: "smooth" }); };
   useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [chat, busy]);
 
   /* ---------- render loop ---------- */
@@ -708,8 +736,8 @@ export default function Notebook() {
       <div className="flex-1 flex min-h-0">
         {/* page */}
         <div className="flex-1 min-w-0 relative">
-        <div ref={wrapRef} data-scroll className="absolute inset-0 overflow-y-auto overflow-x-hidden" style={{ touchAction: "pan-y" }} onScroll={() => { dirtyRef.current = true; }}>
-          <div ref={sheetRef} className="relative mx-auto my-3 rounded-md shadow-[0_6px_30px_rgba(0,0,0,0.12)] bg-[#fffdf7]"
+        <div ref={wrapRef} id="notebook-scroll" data-scroll className="absolute inset-0 overflow-y-auto overflow-x-hidden no-scrollbar" style={{ touchAction: "pan-y" }} onScroll={() => { dirtyRef.current = true; syncScroll(); }}>
+          <div ref={sheetRef} className="relative mx-auto my-2 rounded-md shadow-[0_6px_30px_rgba(0,0,0,0.12)] bg-[#fffdf7]"
             style={{ width: PAGE_W * scale, height: pageH(pages[pi] ?? newPage()) * scale }}>
           <canvas
             ref={canvasRef}
@@ -724,6 +752,23 @@ export default function Notebook() {
           />
           </div>
         </div>
+          {scrollInfo.can && (
+            <>
+              <div
+                role="scrollbar" aria-controls="notebook-scroll" aria-valuenow={Math.round(scrollInfo.frac * 100)} aria-label="Scroll the notebook"
+                onPointerDown={onHandleDown} onPointerMove={onHandleMove} onPointerUp={onHandleUp} onPointerCancel={onHandleUp}
+                className="absolute right-3 z-20 rounded-full bg-zinc-900/85 text-white shadow-lg flex items-center justify-center select-none cursor-grab active:scale-110 transition-transform"
+                style={{ width: THUMB, height: THUMB, top: 12 + scrollInfo.frac * Math.max(0, viewH - 140 - THUMB - 12), touchAction: "none" }}
+                title="Drag to scroll"
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M8 9l4-4 4 4M8 15l4 4 4-4" /></svg>
+              </div>
+              <div className="absolute right-3 bottom-4 z-20 flex flex-col gap-2">
+                <button onClick={() => scrollBy(-1)} aria-label="Scroll up" className="h-12 w-12 rounded-full bg-white/95 border border-zinc-200 shadow-md text-lg active:scale-95">▲</button>
+                <button onClick={() => scrollBy(1)} aria-label="Scroll down" className="h-12 w-12 rounded-full bg-white/95 border border-zinc-200 shadow-md text-lg active:scale-95">▼</button>
+              </div>
+            </>
+          )}
           {(busy || heard) && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-zinc-900/90 text-white text-sm px-4 py-2 rounded-full shadow-lg max-w-[80%] truncate">
               {busy ? "✍️ Coretan is thinking…" : `🎙️ ${heard}`}

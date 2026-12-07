@@ -44,7 +44,16 @@ export default function Notebook() {
   const [pages, setPages] = useState<Page[]>(() => [newPage()]);
   const [pi, setPi] = useState(0);
   const [chat, setChat] = useState<ChatMsg[]>([]);
-  const [tool, setTool] = useState<"pen" | "eraser">("pen");
+  const [tool, setToolRaw] = useState<"pen" | "eraser" | "select">("pen");
+  // lasso selection: which strokes / tutor items are selected, and their bounding box
+  type Sel = { strokes: Set<string>; ai: Set<string>; box: { x: number; y: number; w: number; h: number } };
+  const [sel, setSelState] = useState<Sel | null>(null);
+  const selRef = useRef<Sel | null>(null);
+  const setSel = (v: Sel | null) => { selRef.current = v; setSelState(v); };
+  const lassoRef = useRef<Point[] | null>(null);
+  const moveRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(null);
+  const [moving, setMoving] = useState(false);
+  const setTool = (t: "pen" | "eraser" | "select") => { setToolRaw(t); if (t !== "select") { setSel(null); lassoRef.current = null; } };
   const [color, setColor] = useState(PEN_COLORS[0]);
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
@@ -140,8 +149,8 @@ export default function Notebook() {
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => { dirtyRef.current = true; }, [pages, pi, scale, viewH]);
-  useEffect(() => { wrapRef.current?.scrollTo({ top: 0 }); }, [pi]); // new topic opens at the top
+  useEffect(() => { dirtyRef.current = true; }, [pages, pi, scale, viewH, sel, moving]);
+  useEffect(() => { wrapRef.current?.scrollTo({ top: 0 }); setSel(null); }, [pi]); // new topic opens at the top
   const syncScroll = () => {
     const w = wrapRef.current;
     if (!w) return;
@@ -269,9 +278,29 @@ export default function Notebook() {
       const ctx = cv.getContext("2d")!;
       ctx.setTransform(s, 0, 0, s, 0, -offY * s);
       drawPaper(ctx, p, getBg(p));
-      for (const st of p.strokes) drawStroke(ctx, st);
+      const sl = selRef.current, mv = moveRef.current;
+      if (sl && mv && (mv.dx || mv.dy)) {
+        for (const st of p.strokes) if (!sl.strokes.has(st.id)) drawStroke(ctx, st);
+        drawAI(ctx, p.ai.filter((a) => !sl.ai.has(a.id)), now, handFont.current);
+        ctx.save(); ctx.translate(mv.dx, mv.dy);
+        for (const st of p.strokes) if (sl.strokes.has(st.id)) drawStroke(ctx, st);
+        drawAI(ctx, p.ai.filter((a) => sl.ai.has(a.id)), now, handFont.current);
+        ctx.restore();
+      } else {
+        for (const st of p.strokes) drawStroke(ctx, st);
+        drawAI(ctx, p.ai, now, handFont.current);
+      }
       if (drawingRef.current) drawStroke(ctx, drawingRef.current);
-      drawAI(ctx, p.ai, now, handFont.current);
+      const lasso = lassoRef.current;
+      if (lasso && lasso.length > 1) {
+        ctx.save(); ctx.setLineDash([10, 8]); ctx.strokeStyle = "#2b59c3"; ctx.lineWidth = 2.5; ctx.fillStyle = "rgba(43,89,195,0.06)";
+        ctx.beginPath(); ctx.moveTo(lasso[0][0], lasso[0][1]); for (const q of lasso) ctx.lineTo(q[0], q[1]); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+      }
+      if (sl) {
+        const b = sl.box, dx = mv?.dx ?? 0, dy = mv?.dy ?? 0;
+        ctx.save(); ctx.setLineDash([12, 8]); ctx.strokeStyle = "#2b59c3"; ctx.lineWidth = 2.5; ctx.fillStyle = "rgba(43,89,195,0.05)";
+        ctx.fillRect(b.x - 12 + dx, b.y - 12 + dy, b.w + 24, b.h + 24); ctx.strokeRect(b.x - 12 + dx, b.y - 12 + dy, b.w + 24, b.h + 24); ctx.restore();
+      }
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
@@ -306,6 +335,75 @@ export default function Notebook() {
     const k = r.width / PAGE_W;
     const pressure = e.pointerType === "pen" ? (e.pressure || 0.5) : 0.5;
     return [(e.clientX - r.left) / k, (e.clientY - r.top) / k, pressure];
+  };
+
+  /* ---------- select: lasso, move, duplicate, delete ---------- */
+  const strokeBox = (st: Stroke) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of st.points) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    return { x0, y0, x1, y1 };
+  };
+  const aiBox = (a: AIItem) => {
+    if (a.kind === "write") return { x0: a.x, y0: a.y - a.size * 0.8, x1: a.x + a.text.length * a.size * 0.42, y1: a.y + a.size * 0.3 };
+    if (a.kind === "tick") return { x0: a.x - 16, y0: a.y - 22, x1: a.x + 26, y1: a.y + 16 };
+    return { x0: a.x, y0: a.y, x1: a.x + a.w, y1: a.y + a.h };
+  };
+  const inPoly = (x: number, y: number, poly: Point[]) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i], [xj, yj] = poly[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+  const boxOf = (p: Page, strokes: Set<string>, ai: Set<string>) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const add = (b: { x0: number; y0: number; x1: number; y1: number }) => { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); };
+    for (const st of p.strokes) if (strokes.has(st.id)) add(strokeBox(st));
+    for (const a of p.ai) if (ai.has(a.id)) add(aiBox(a));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  };
+  const finishLasso = (poly: Point[]) => {
+    const p = pagesRef.current[piRef.current];
+    if (poly.length < 3) { setSel(null); return; }
+    // a stroke is selected when most of its points are inside the loop
+    const strokes = new Set(p.strokes.filter((st) => st.points.filter(([x, y]) => inPoly(x, y, poly)).length >= st.points.length * 0.5).map((st) => st.id));
+    const ai = new Set(p.ai.filter((a) => { const b = aiBox(a); return inPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, poly); }).map((a) => a.id));
+    setSel(strokes.size || ai.size ? { strokes, ai, box: boxOf(p, strokes, ai) } : null);
+  };
+  const shiftItems = (p: Page, sl: Sel, dx: number, dy: number, copy: boolean): Page => {
+    const mvS = (st: Stroke): Stroke => ({ ...st, id: copy ? uid() : st.id, points: st.points.map(([x, y, pr]) => [x + dx, y + dy, pr] as Point) });
+    const mvA = (a: AIItem): AIItem => ({ ...a, id: copy ? uid() : a.id, x: a.x + dx, y: a.y + dy, born: copy ? -1e9 : a.born });
+    const strokes = copy ? [...p.strokes, ...p.strokes.filter((st) => sl.strokes.has(st.id)).map(mvS)] : p.strokes.map((st) => (sl.strokes.has(st.id) ? mvS(st) : st));
+    const ai = copy ? [...p.ai, ...p.ai.filter((a) => sl.ai.has(a.id)).map(mvA)] : p.ai.map((a) => (sl.ai.has(a.id) ? mvA(a) : a));
+    const bottom = sl.box.y + sl.box.h + dy;
+    return { ...p, strokes, ai, h: Math.max(pageH(p), Math.ceil((bottom + 300) / PAGE_H) * PAGE_H) };
+  };
+  const duplicateSel = () => {
+    const sl = selRef.current;
+    if (!sl) return;
+    const p = pagesRef.current[piRef.current];
+    // the copy goes on fresh lines under everything on the page, ready to work on again
+    const target = nextBaseline(contentBottom(p, inkLines(p.strokes))) + 6; // a clear line below the last work
+    const dy = Math.max(sl.box.h + 40, target - sl.box.y);
+    const before = new Set([...p.strokes.map((q) => q.id), ...p.ai.map((q) => q.id)]);
+    updatePage((q) => shiftItems(q, sl, 0, dy, true));
+    versionRef.current++;
+    // select the new copy so it can be moved straight away
+    setTimeout(() => {
+      const q = pagesRef.current[piRef.current];
+      const strokes = new Set(q.strokes.filter((st) => !before.has(st.id)).map((st) => st.id));
+      const ai = new Set(q.ai.filter((a) => !before.has(a.id)).map((a) => a.id));
+      setSel({ strokes, ai, box: boxOf(q, strokes, ai) });
+      scrollToPageY(sl.box.y + dy);
+    }, 60);
+  };
+  const deleteSel = () => {
+    const sl = selRef.current;
+    if (!sl) return;
+    updatePage((p) => ({ ...p, strokes: p.strokes.filter((st) => !sl.strokes.has(st.id)), ai: p.ai.filter((a) => !sl.ai.has(a.id)) }));
+    versionRef.current++;
+    setSel(null);
   };
 
   const eraseAt = (pt: Point) => {
@@ -372,6 +470,14 @@ export default function Notebook() {
     try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch {}
     const pt = toPage(e);
     if (tool === "eraser") { eraseAt(pt); return; }
+    if (tool === "select") {
+      const b = selRef.current?.box;
+      if (b && pt[0] > b.x - 24 && pt[0] < b.x + b.w + 24 && pt[1] > b.y - 24 && pt[1] < b.y + b.h + 24) {
+        moveRef.current = { x: pt[0], y: pt[1], dx: 0, dy: 0 }; // drag the selection
+        setMoving(true);
+      } else { setSel(null); lassoRef.current = [pt]; }
+      return;
+    }
     drawingRef.current = { id: uid(), points: [pt], color, size: 5 };
   };
   const onPointerMove = (e: React.PointerEvent) => {
@@ -398,6 +504,13 @@ export default function Notebook() {
     e.preventDefault();
     if (!(e.buttons & 1) && e.pointerType === "mouse") return;
     if (tool === "eraser") { if (e.buttons) eraseAt(toPage(e)); return; }
+    if (tool === "select") {
+      const pt = toPage(e);
+      if (moveRef.current) { moveRef.current.dx = pt[0] - moveRef.current.x; moveRef.current.dy = pt[1] - moveRef.current.y; }
+      else if (lassoRef.current) lassoRef.current.push(pt);
+      dirtyRef.current = true;
+      return;
+    }
     const s = drawingRef.current;
     if (!s) return;
     const co = (e.nativeEvent as PointerEvent).getCoalescedEvents?.();
@@ -417,6 +530,20 @@ export default function Notebook() {
     if (e.pointerId !== activePtrRef.current) return; // a palm lifting must not end the pen stroke
     if (e.pointerType === "pen") lastPenAtRef.current = Date.now();
     activePtrRef.current = null;
+    if (moveRef.current) {
+      const { dx, dy } = moveRef.current, sl = selRef.current;
+      moveRef.current = null;
+      setMoving(false);
+      if (sl && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+        updatePage((p) => shiftItems(p, sl, dx, dy, false));
+        versionRef.current++;
+        lastInkAtRef.current = Date.now();
+        setSel({ ...sl, box: { ...sl.box, x: sl.box.x + dx, y: sl.box.y + dy } });
+      }
+      dirtyRef.current = true;
+      return;
+    }
+    if (lassoRef.current) { const poly = lassoRef.current; lassoRef.current = null; finishLasso(poly); return; }
     const s = drawingRef.current;
     drawingRef.current = null;
     if (!s) return;
@@ -776,6 +903,10 @@ export default function Notebook() {
       if ((e.metaKey || e.ctrlKey) && e.key === "z") { e.preventDefault(); undo(); }
       if (e.key === "e") setTool("eraser");
       if (e.key === "p") setTool("pen");
+      if (e.key === "s") setTool("select");
+      if (selRef.current && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); deleteSel(); }
+      if (selRef.current && (e.metaKey || e.ctrlKey) && e.key === "d") { e.preventDefault(); duplicateSel(); }
+      if (e.key === "Escape") setSel(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -807,6 +938,7 @@ export default function Notebook() {
               className={`h-8 w-8 rounded-full border-2 ${tool === "pen" && color === c ? "border-blue-500 scale-110" : "border-white"} shadow`} style={{ background: c }} />
           ))}
           <Btn on={tool === "eraser"} onClick={() => setTool("eraser")} title="Eraser (E)">Eraser</Btn>
+          <Btn on={tool === "select"} onClick={() => setTool("select")} title="Select (S): draw a loop around writing to move, copy or delete it">⬚ Select</Btn>
           <Btn on={penOnly} onClick={() => choosePenMode(!penOnly)} title="Pencil only: your hand can rest on the screen. Turns on automatically when you use an Apple Pencil.">{penOnly ? "✍️ Pencil only" : "👆 Finger draws"}</Btn>
           <Btn onClick={undo} title="Undo (Ctrl+Z)">Undo</Btn>
           <Btn onClick={() => { if (confirmClear()) { updatePage((p) => ({ ...p, strokes: [], ai: [] })); versionRef.current++; checkedVersionRef.current = versionRef.current; } }}>Clear</Btn>
@@ -874,7 +1006,7 @@ export default function Notebook() {
             style={{ width: PAGE_W * scale, height: pageH(pages[pi] ?? newPage()) * scale }}>
           <canvas
             ref={canvasRef}
-            style={{ position: "sticky", top: 0, display: "block", width: PAGE_W * scale, height: Math.min(viewH, pageH(pages[pi] ?? newPage()) * scale), touchAction: "none", cursor: tool === "eraser" ? "cell" : "crosshair" }}
+            style={{ position: "sticky", top: 0, display: "block", width: PAGE_W * scale, height: Math.min(viewH, pageH(pages[pi] ?? newPage()) * scale), touchAction: "none", cursor: tool === "eraser" ? "cell" : tool === "select" ? (moving ? "grabbing" : "default") : "crosshair" }}
             className="rounded-md"
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
@@ -883,6 +1015,14 @@ export default function Notebook() {
             onLostPointerCapture={onPointerUp}
             onPointerLeave={(e) => { if (e.pointerType === "mouse") onPointerUp(e); }}
           />
+          {sel && !moving && (
+            <div className="absolute z-20 flex gap-1 rounded-2xl bg-zinc-900/90 p-1 shadow-xl"
+              style={{ left: Math.max(4, Math.min((PAGE_W - 330) * scale, (sel.box.x - 12) * scale)), top: Math.max(4, (sel.box.y - 12) * scale - 52) }}>
+              <button onClick={duplicateSel} className="h-10 px-3 rounded-xl text-sm text-white hover:bg-white/15">⧉ Duplicate</button>
+              <button onClick={deleteSel} className="h-10 px-3 rounded-xl text-sm text-white hover:bg-white/15">🗑 Delete</button>
+              <button onClick={() => setSel(null)} className="h-10 px-3 rounded-xl text-sm text-white/80 hover:bg-white/15">Done</button>
+            </div>
+          )}
           {(() => {
             const p = pages[pi];
             const n = p ? Math.ceil(pageH(p) / PAGE_H) : 1;

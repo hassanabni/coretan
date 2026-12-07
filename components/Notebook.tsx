@@ -64,7 +64,12 @@ export default function Notebook() {
   settingsRef.current = { roast, lang, watching, voiceOn, listening };
   const busyRef = useRef(false);
   const drawingRef = useRef<Stroke | null>(null);
-  const penSeenRef = useRef(false);
+  // "Pencil only" (like GoodNotes / Notability): once an Apple Pencil is used, fingers and palms never draw.
+  const [penOnly, setPenOnly] = useState(() => typeof localStorage !== "undefined" && localStorage.getItem("coretan.penOnly") === "1");
+  const penOnlyRef = useRef(penOnly);
+  penOnlyRef.current = penOnly;
+  const setPenMode = (on: boolean) => { setPenOnly(on); penOnlyRef.current = on; try { localStorage.setItem("coretan.penOnly", on ? "1" : "0"); } catch {} };
+  const activePtrRef = useRef<number | null>(null); // the one pointer allowed to draw right now
   const dirtyRef = useRef(true);
   const imgCache = useRef(new Map<string, HTMLImageElement>());
   const handFont = useRef("cursive");
@@ -204,28 +209,43 @@ export default function Notebook() {
     }
   };
 
+  // a touch is ignored if Pencil-only is on, or if it's big (a palm) or a second finger
+  const rejectTouch = (e: React.PointerEvent) =>
+    e.pointerType === "touch" && (penOnlyRef.current || !e.isPrimary || Math.max(e.width || 0, e.height || 0) > 40);
+
   const onPointerDown = (e: React.PointerEvent) => {
-    if (e.pointerType === "pen") penSeenRef.current = true;
-    if (e.pointerType === "touch" && penSeenRef.current) return; // palm rejection
+    e.preventDefault();
+    if (e.pointerType === "pen") {
+      if (!penOnlyRef.current) setPenMode(true);
+      // a palm that landed first and started a stroke: throw that stroke away, the pen wins
+      if (activePtrRef.current !== null && activePtrRef.current !== e.pointerId) { drawingRef.current = null; activePtrRef.current = null; }
+    }
+    if (rejectTouch(e)) return;
+    if (activePtrRef.current !== null) return; // already drawing with another pointer
     unlockSpeech();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    activePtrRef.current = e.pointerId;
+    try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch {}
     const pt = toPage(e);
     if (tool === "eraser") { eraseAt(pt); return; }
     drawingRef.current = { id: uid(), points: [pt], color, size: 5 };
   };
   const onPointerMove = (e: React.PointerEvent) => {
-    if (e.pointerType === "touch" && penSeenRef.current) return;
+    if (e.pointerId !== activePtrRef.current) return; // palms, hovering pencil, other fingers
+    e.preventDefault();
     if (!(e.buttons & 1) && e.pointerType === "mouse") return;
     if (tool === "eraser") { if (e.buttons) eraseAt(toPage(e)); return; }
     const s = drawingRef.current;
     if (!s) return;
-    const evs = (e.nativeEvent as PointerEvent).getCoalescedEvents?.() ?? [e.nativeEvent];
+    const co = (e.nativeEvent as PointerEvent).getCoalescedEvents?.();
+    const evs = co && co.length ? co : [e.nativeEvent as PointerEvent];
     const r = canvasRef.current!.getBoundingClientRect();
     for (const ev of evs) {
       s.points.push([((ev.clientX - r.left) / r.width) * PAGE_W, ((ev.clientY - r.top) / r.height) * PAGE_H, ev.pointerType === "pen" ? ev.pressure || 0.5 : 0.5]);
     }
   };
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent) => {
+    if (e.pointerId !== activePtrRef.current) return; // a palm lifting must not end the pen stroke
+    activePtrRef.current = null;
     const s = drawingRef.current;
     drawingRef.current = null;
     if (!s) return;
@@ -234,6 +254,28 @@ export default function Notebook() {
     versionRef.current++;
     lastInkAtRef.current = Date.now();
   };
+
+  // iPad Safari: stop the page from scrolling, zooming, selecting text or showing the magnifier
+  // when a palm or finger rests anywhere outside the chat / text box.
+  useEffect(() => {
+    const scrollable = (t: EventTarget | null) => t instanceof Element && !!t.closest("[data-scroll],input,textarea");
+    const block = (e: Event) => { if (!scrollable(e.target)) e.preventDefault(); };
+    const noGesture = (e: Event) => e.preventDefault();
+    document.addEventListener("touchmove", block, { passive: false });
+    document.addEventListener("gesturestart", noGesture);
+    document.addEventListener("gesturechange", noGesture);
+    document.addEventListener("contextmenu", block);
+    document.addEventListener("selectstart", block);
+    document.addEventListener("dblclick", block);
+    return () => {
+      document.removeEventListener("touchmove", block);
+      document.removeEventListener("gesturestart", noGesture);
+      document.removeEventListener("gesturechange", noGesture);
+      document.removeEventListener("contextmenu", block);
+      document.removeEventListener("selectstart", block);
+      document.removeEventListener("dblclick", block);
+    };
+  }, []);
 
   /* ---------- speech out ---------- */
   const speechUnlocked = useRef(false);
@@ -513,6 +555,7 @@ export default function Notebook() {
               className={`h-8 w-8 rounded-full border-2 ${tool === "pen" && color === c ? "border-blue-500 scale-110" : "border-white"} shadow`} style={{ background: c }} />
           ))}
           <Btn on={tool === "eraser"} onClick={() => setTool("eraser")} title="Eraser (E)">Eraser</Btn>
+          <Btn on={penOnly} onClick={() => setPenMode(!penOnly)} title="Pencil only: your hand can rest on the screen. Turns on automatically when you use an Apple Pencil.">{penOnly ? "✍️ Pencil only" : "👆 Finger draws"}</Btn>
           <Btn onClick={undo} title="Undo (Ctrl+Z)">Undo</Btn>
           <Btn onClick={() => { if (confirmClear()) { updatePage((p) => ({ ...p, strokes: [], ai: [] })); versionRef.current++; checkedVersionRef.current = versionRef.current; } }}>Clear</Btn>
         </div>
@@ -533,7 +576,7 @@ export default function Notebook() {
 
       <div className="flex-1 flex min-h-0">
         {/* page */}
-        <div ref={wrapRef} className="flex-1 min-w-0 flex items-center justify-center p-2 relative">
+        <div ref={wrapRef} className="flex-1 min-w-0 flex items-center justify-center p-2 relative" style={{ touchAction: "none" }}>
           <canvas
             ref={canvasRef}
             style={{ width: PAGE_W * scale, height: PAGE_H * scale, touchAction: "none", cursor: tool === "eraser" ? "cell" : "crosshair" }}
@@ -542,6 +585,8 @@ export default function Notebook() {
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
+            onLostPointerCapture={onPointerUp}
+            onPointerLeave={(e) => { if (e.pointerType === "mouse") onPointerUp(e); }}
           />
           {(busy || heard) && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-zinc-900/90 text-white text-sm px-4 py-2 rounded-full shadow-lg max-w-[80%] truncate">
@@ -565,7 +610,7 @@ export default function Notebook() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 space-y-2 select-text">
+            <div data-scroll className="flex-1 overflow-y-auto p-3 space-y-2 select-text">
               {chat.length === 0 && (
                 <div className="text-sm text-zinc-500 space-y-2">
                   <p className="font-medium text-zinc-700">Hi! I&apos;m Coretan 👋</p>

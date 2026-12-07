@@ -6,6 +6,12 @@
 
 html, body {
   overscroll-behavior: none;
+  overflow: hidden;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
   background: #eef0f3;
   font-family: var(--font-geist-sans), system-ui, sans-serif;
 }
+
+canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }

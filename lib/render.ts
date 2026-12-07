@@ -145,11 +145,16 @@ function drawGraph(ctx: CanvasRenderingContext2D, g: AIGraph, prog: number) {
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   ctx.font = "bold 15px system-ui, sans-serif";
+  const pretty = (src: string) => "y = " + src.replace(/^\s*(y|f\(x\))\s*=\s*/i, "").replace(/\^2\b/g, "²").replace(/\^3\b/g, "³").replace(/\*/g, "·");
+  const lw = Math.max(g.title ? ctx.measureText(g.title).width : 0, ...g.expressions.map((e) => ctx.measureText(pretty(e)).width));
+  const lh = (g.title ? 22 : 0) + g.expressions.length * 20 + 8;
+  ctx.fillStyle = "rgba(255,255,255,0.93)";
+  ctx.fillRect(x + 4, y + 4, Math.min(w - 8, lw + 14), lh);
   let ly = y + 8;
   if (g.title) { ctx.fillStyle = "#3d4552"; ctx.fillText(g.title, x + 10, ly); ly += 22; }
   g.expressions.forEach((src, i) => {
     ctx.fillStyle = GRAPH_COLORS[i % GRAPH_COLORS.length];
-    ctx.fillText(`y = ${src.replace(/^\s*(y|f\(x\))\s*=\s*/i, "")}`, x + 10, ly);
+    ctx.fillText(pretty(src), x + 10, ly);
     ly += 20;
   });
   ctx.strokeStyle = "#c9ced8";

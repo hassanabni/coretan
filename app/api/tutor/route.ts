@@ -95,7 +95,8 @@ export async function POST(req: Request) {
   } catch (err) {
     console.error("tutor error", err);
     const status = err instanceof Anthropic.APIError ? err.status ?? 500 : 500;
-    const message = err instanceof Anthropic.AuthenticationError ? "Missing or invalid ANTHROPIC_API_KEY on the server." : err instanceof Error ? err.message : "unknown error";
+    const noKey = err instanceof Anthropic.AuthenticationError || (err instanceof Error && /authentication method/i.test(err.message));
+    const message = noKey ? "Missing or invalid ANTHROPIC_API_KEY on the server." : err instanceof Error ? err.message : "unknown error";
     return Response.json({ error: message }, { status });
   }
 }

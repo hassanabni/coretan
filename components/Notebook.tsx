@@ -20,7 +20,11 @@ function loadState(): { pages: Page[]; chat: ChatMsg[] } {
     const raw = localStorage.getItem(STORE_KEY);
     if (raw) {
       const s = JSON.parse(raw);
-      if (Array.isArray(s.pages) && s.pages.length) return { pages: s.pages, chat: s.chat ?? [] };
+      if (Array.isArray(s.pages) && s.pages.length) {
+        // animation clocks restart on reload: mark saved annotations as fully drawn
+        const pages = (s.pages as Page[]).map((p) => ({ ...p, ai: p.ai.map((a) => ({ ...a, born: -1e9 })) }));
+        return { pages, chat: s.chat ?? [] };
+      }
     }
   } catch {}
   return { pages: [newPage()], chat: [] };

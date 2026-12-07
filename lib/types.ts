@@ -32,17 +32,14 @@ export type Page = {
 
 export type ChatMsg = { role: "student" | "tutor"; text: string; at: number };
 
-// What the API returns
+// What the API returns (positions are line numbers; the app does the layout)
 export type TutorReply = {
   should_respond: boolean;
   speech: string;
-  writes: { x: number; y: number; text: string; size: "small" | "medium" | "large" }[];
-  mistakes: { x: number; y: number; w: number; h: number; note: string }[];
-  ticks: { x: number; y: number }[];
-  graphs: {
-    x: number; y: number; w: number; h: number;
-    expressions: string[]; xmin: number; xmax: number; ymin: number; ymax: number; title: string;
-  }[];
+  writes: string[];
+  mistakes: { line: number; note: string }[];
+  ticks: { line: number }[];
+  graphs: { expressions: string[]; xmin: number; xmax: number; ymin: number; ymax: number; title: string }[];
 };
 
 export type Trigger = "idle" | "voice" | "ask";

@@ -1,102 +1,122 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 
 export const maxDuration = 60;
 
-const client = new Anthropic();
-const MODEL = process.env.CLAUDE_MODEL || "claude-opus-5-5";
-
-const Reply = z.object({
-  should_respond: z.boolean(),
-  speech: z.string(),
-  writes: z.array(z.object({ x: z.number(), y: z.number(), text: z.string(), size: z.enum(["small", "medium", "large"]) })),
-  mistakes: z.array(z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number(), note: z.string() })),
-  ticks: z.array(z.object({ x: z.number(), y: z.number() })),
-  graphs: z.array(
-    z.object({
-      x: z.number(), y: z.number(), w: z.number(), h: z.number(),
-      expressions: z.array(z.string()),
-      xmin: z.number(), xmax: z.number(), ymin: z.number(), ymax: z.number(),
-      title: z.string(),
-    }),
-  ),
+// ILMU (YTL AI Labs) exposes an Anthropic-compatible endpoint, so the same SDK works.
+// To run on Claude instead, set ANTHROPIC_API_KEY and leave ILMU_* unset.
+const client = new Anthropic({
+  apiKey: process.env.ILMU_API_KEY || process.env.ANTHROPIC_API_KEY,
+  baseURL: process.env.ILMU_API_KEY ? process.env.ILMU_BASE_URL || "https://api.ilmu.ai/anthropic" : undefined,
 });
+const MODEL = process.env.ILMU_MODEL || (process.env.ILMU_API_KEY ? "ilmu-mini-v3.3" : "claude-opus-5-5");
+// optional stronger model for direct questions only (the background watcher stays on the cheap one)
+const ASK_MODEL = process.env.ILMU_ASK_MODEL || MODEL;
 
-const SYSTEM = `You are Coretan, a warm, sharp math tutor who lives inside a student's digital notebook. You see the notebook page as an image and can write on it.
+const num = z.coerce.number().int();
+const Reply = z.object({
+  should_respond: z.coerce.boolean().catch(false),
+  speech: z.string().catch(""),
+  writes: z.array(z.string()).catch([]),
+  mistakes: z.array(z.object({ line: num, note: z.string().catch("") })).catch([]),
+  ticks: z.array(z.object({ line: num })).catch([]),
+  graphs: z.array(z.object({
+    expressions: z.array(z.string()),
+    xmin: z.coerce.number(), xmax: z.coerce.number(), ymin: z.coerce.number(), ymax: z.coerce.number(),
+    title: z.string().catch(""),
+  })).catch([]),
+});
+type ReplyT = z.infer<typeof Reply>;
+const EMPTY: ReplyT = { should_respond: false, speech: "", writes: [], mistakes: [], ticks: [], graphs: [] };
+
+const SYSTEM = `You are Coretan, a warm, sharp maths tutor who lives inside a student's digital notebook. You see the notebook page as an image.
 
 THE PAGE
-- The image is exactly 1000 px wide and 1400 px tall. Coordinates are absolute pixels on that image, origin at the top-left.
-- Black or dark purple ink strokes are the student's handwriting. Blue handwriting-font text, red circles/notes, green ticks and graphs are YOUR earlier annotations. A photo at the top may be the homework sheet.
-- Ruled lines are 56 px apart.
+- Black or purple ink is the student's handwriting. Small grey numbers in the left margin (1, 2, 3...) label the student's handwritten lines, top to bottom.
+- Blue handwriting-style text, red circles, green ticks and graphs are YOUR earlier annotations.
+- A photo at the top may be the homework sheet with the questions.
 
-WHAT YOU CAN DO (fields of your reply)
-- speech: what you say out loud (it is read aloud by text-to-speech). 1-3 short, natural sentences. No LaTeX, no markdown, no symbols that sound bad aloud: say "x squared", not "x^2".
-- writes: text you write on the page in handwriting. (x, y) is the BASELINE-LEFT of the first line; use "\\n" for new lines. Plain text math with unicode is fine: x², √, ÷, ×, π, →. Keep each write short (one step per line). Place writes in EMPTY space: directly to the right of, or on the ruled line just below, the student's last line of working. Never write on top of existing ink or the homework photo.
-- mistakes: circle a specific error. (x, y, w, h) is a tight box around the wrong ink. note: max ~8 words, e.g. "sign flips here!".
-- ticks: put a green tick just right of a correct final answer or correct line.
-- graphs: draw a plot in an empty area (typical size 420x320, fully inside the page, not over ink). expressions use x as the variable, e.g. "x^2 - 4", "2*x + 1", "sin(x)". Choose xmin/xmax/ymin/ymax so the interesting features (roots, vertex, intersections) are visible.
+REPLY FORMAT
+Reply with ONLY one JSON object, no markdown, no code fences, no other text:
+{"should_respond": true, "speech": "...", "writes": ["..."], "mistakes": [{"line": 2, "note": "..."}], "ticks": [{"line": 3}], "graphs": [{"expressions": ["x^2 - 4"], "xmin": -5, "xmax": 5, "ymin": -6, "ymax": 10, "title": "..."}]}
+
+- speech: what you say out loud (read by text-to-speech). 1-2 short natural sentences. No LaTeX, no symbols that sound bad aloud: say "x squared", not "x^2".
+- writes: lines you write in the notebook in handwriting, directly under the student's work. One short step per string. Use plain text maths with unicode: x², √, ÷, ×, π, →, ≠.
+- mistakes: a line number (from the margin labels) containing a definite error, with a note of max 6 words, e.g. "11 − 3 = 8, not 14".
+- ticks: line numbers of correct final answers.
+- graphs: only when a graph genuinely helps or is asked for. expressions use x as the variable, like "2*x + 1" or "sin(x)". Pick ranges that show the roots, vertex or intersections.
+- Use empty arrays for anything you don't need.
 
 HOW YOU TEACH
-- Default to guiding, not giving away answers: hint at the next step, ask a nudging question, or show the first step and let the student continue.
-- If the student explicitly asks you to finish, solve, complete or check, then do it fully: write the remaining working step by step in their notebook where they left off.
-- Be precise. Double-check arithmetic before you say anything is wrong. Only flag something as a mistake if you are certain.
+- Default to guiding, not giving answers away: give a hint for the next step, or a nudging question.
+- If the student asks you to finish, solve, complete or check, do it fully: put the remaining working in "writes", one step per string.
+- Before replying, silently re-do every arithmetic step on the page yourself and compare. Never copy the student's numbers into your working without checking them.
+- Only flag a mistake if you are certain. If you mark a mistake, your speech must talk about that mistake (never say "all correct" when you mark something).
 - Read messy handwriting charitably.
-- Speak English by default; if the student speaks Malay (Bahasa Melayu) or mixes Manglish, reply in the same style.
+- Reply in English by default. If the student speaks Malay or Manglish, reply in the same style.
 
 WHEN TO STAY QUIET (should_respond)
-- trigger "ask": the student pressed the Ask button or typed. Always respond.
-- trigger "voice": you overheard speech. Respond only if it's directed at you or is clearly a math question / cry for help ("how do I...", "I'm stuck", "is this right?", "Coretan..."). If it's chit-chat, thinking aloud, or not about the work, set should_respond=false and leave everything empty.
-- trigger "idle": the student paused writing. You are a quiet observer. Respond ONLY if there is a clear, definite mistake in their newest working (circle it with a short note and a brief spoken hint), OR they just finished a problem correctly (give a tick and a few words of praise). Otherwise should_respond=false with everything empty. Never repeat feedback you already gave (check the conversation log and your existing annotations on the page).
-- When should_respond=false, speech must be "" and all arrays empty.`;
+- trigger "ask": the student asked you directly. Always respond.
+- trigger "voice": you overheard speech. Respond only if it is a maths question or a request for help. Otherwise should_respond=false.
+- trigger "idle": the student paused writing. Respond ONLY if there is a definite mistake in their newest line(s) (mark it and give a short spoken hint, writes MUST be empty: let them fix it themselves), or they just finished a problem correctly (tick + a few words of praise). Otherwise should_respond=false. Never repeat feedback you already gave.
+- When should_respond is false, everything else is empty.`;
 
-const ROAST = `\n\nROAST MODE IS ON: the student asked to be roasted. Be playfully savage, like a funny Malaysian older sibling ("Aiyo, you forgot the negative sign AGAIN?"). Keep it affectionate, never mean about the person, only about the maths. Still be correct and still help.`;
+const ROAST = `\n\nROAST MODE IS ON: the student asked to be roasted. Be playfully savage, like a funny Malaysian older sibling ("Aiyo, you forgot the negative sign AGAIN?"). Tease the maths, never the person. Still be correct and still help.`;
+
+function extractJson(text: string): unknown {
+  const s = text.replace(/```(?:json)?/gi, "");
+  const a = s.indexOf("{"), b = s.lastIndexOf("}");
+  if (a < 0 || b <= a) return null;
+  try { return JSON.parse(s.slice(a, b + 1)); } catch { return null; }
+}
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { image, trigger, transcript, history, roast, lang } = body as {
+    const { image, trigger, transcript, history, roast, lang, lineCount } = body as {
       image: string; trigger: "idle" | "voice" | "ask"; transcript?: string;
-      history?: { role: string; text: string }[]; roast?: boolean; lang?: string;
+      history?: { role: string; text: string }[]; roast?: boolean; lang?: string; lineCount?: number;
     };
     if (!image || typeof image !== "string") return Response.json({ error: "missing image" }, { status: 400 });
     const data = image.replace(/^data:image\/\w+;base64,/, "");
 
-    const log = (history ?? []).slice(-8).map((m) => `${m.role === "tutor" ? "Coretan" : "Student"}: ${m.text}`).join("\n");
+    const log = (history ?? []).slice(-6).map((m) => `${m.role === "tutor" ? "Coretan" : "Student"}: ${m.text}`).join("\n");
     const userText = [
       `trigger: ${trigger}`,
+      `the student has ${lineCount ?? 0} handwritten line(s) on this page`,
       transcript ? `student said: "${transcript}"` : "",
-      lang === "ms" ? "The student prefers Bahasa Melayu." : "",
-      log ? `recent conversation:\n${log}` : "recent conversation: (none)",
+      lang === "ms" ? "The student prefers Bahasa Melayu: speak and write in Malay." : "",
+      log ? `recent conversation:\n${log}` : "",
+      "Reply with the JSON object only.",
     ].filter(Boolean).join("\n");
 
-    const msg = await client.beta.messages.parse({
-      model: MODEL,
-      max_tokens: 16000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      output_config: { effort: trigger === "ask" ? "medium" : "low", format: betaZodOutputFormat(Reply) },
+    const msg = await client.messages.create({
+      model: trigger === "ask" ? ASK_MODEL : MODEL,
+      max_tokens: trigger === "ask" ? 1500 : 700,
       system: SYSTEM + (roast ? ROAST : ""),
-      messages: [
-        {
-          role: "user",
-          content: [
-            { type: "image", source: { type: "base64", media_type: "image/jpeg", data } },
-            { type: "text", text: userText },
-          ],
-        },
-      ],
+      messages: [{
+        role: "user",
+        content: [
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data } },
+          { type: "text", text: userText },
+        ],
+      }],
     });
 
-    if (msg.stop_reason === "refusal" || !msg.parsed_output) {
-      return Response.json({ should_respond: trigger === "ask", speech: trigger === "ask" ? "Hmm, I couldn't work that one out. Can you try asking another way?" : "", writes: [], mistakes: [], ticks: [], graphs: [] });
-    }
-    return Response.json(msg.parsed_output);
+    const text = msg.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+    const parsed = Reply.safeParse(extractJson(text));
+    let out: ReplyT;
+    if (parsed.success) out = parsed.data;
+    else if (trigger === "ask" && text.trim()) out = { ...EMPTY, should_respond: true, speech: text.trim().slice(0, 400) };
+    else out = EMPTY;
+    if (trigger === "ask") out.should_respond = true;
+    if (!out.should_respond) out = EMPTY;
+    return Response.json({ ...out, usage: msg.usage });
   } catch (err) {
     console.error("tutor error", err);
     const status = err instanceof Anthropic.APIError ? err.status ?? 500 : 500;
     const noKey = err instanceof Anthropic.AuthenticationError || (err instanceof Error && /authentication method/i.test(err.message));
-    const message = noKey ? "Missing or invalid ANTHROPIC_API_KEY on the server." : err instanceof Error ? err.message : "unknown error";
+    const message = noKey ? "Missing or invalid API key on the server (ILMU_API_KEY)." : err instanceof Error ? err.message : "unknown error";
     return Response.json({ error: message }, { status });
   }
 }

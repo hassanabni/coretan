@@ -1,14 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AI_INK, drawAI, drawPaper, drawStroke, isAnimating, writeSize } from "@/lib/render";
+import { AI_INK, drawAI, drawPaper, drawStroke, isAnimating } from "@/lib/render";
+import { contentBottom, inkLines, leftEdge, nextBaseline } from "@/lib/layout";
 import { AIItem, ChatMsg, Page, PAGE_H, PAGE_W, Point, Stroke, Trigger, TutorReply } from "@/lib/types";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const newPage = (): Page => ({ id: uid(), bg: null, bgRect: null, strokes: [], ai: [] });
 const STORE_KEY = "coretan.v1";
-const IDLE_MS = 3500;
-const MIN_GAP_MS = 7000;
+const IDLE_MS = 5000; // pause before the watcher looks
+const MIN_GAP_MS = 12000; // never check more often than this (saves API credits)
+const MIN_NEW_STROKES = 3; // only look again after real new writing
 const PEN_COLORS = ["#1b1b1f", "#6a2c91"];
 
 /* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/refs, react-hooks/set-state-in-effect */
@@ -68,6 +70,7 @@ export default function Notebook() {
   const handFont = useRef("cursive");
   const versionRef = useRef(0); // bumps on each student edit
   const checkedVersionRef = useRef(0);
+  const strokesAtCheckRef = useRef(0);
   const lastInkAtRef = useRef(0);
   const lastCallAtRef = useRef(0);
   const undoRef = useRef<Map<string, { strokes: Stroke[]; ai: AIItem[] }[]>>(new Map());
@@ -260,41 +263,65 @@ export default function Notebook() {
 
   /* ---------- snapshot + tutor call ---------- */
   const snapshot = (p: Page): string => {
+    const k = 0.8; // 800x1120 is plenty to read handwriting and keeps requests cheap
     const c = document.createElement("canvas");
-    c.width = PAGE_W; c.height = PAGE_H;
+    c.width = PAGE_W * k; c.height = PAGE_H * k;
     const ctx = c.getContext("2d")!;
+    ctx.scale(k, k);
     drawPaper(ctx, p, getBg(p));
     for (const st of p.strokes) drawStroke(ctx, st);
     drawAI(ctx, p.ai, Number.MAX_SAFE_INTEGER, handFont.current);
-    return c.toDataURL("image/jpeg", 0.8);
+    // label each handwritten line in the margin so the tutor can say "line 2"
+    ctx.fillStyle = "#8a93a3";
+    ctx.font = "bold 26px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const l of inkLines(p.strokes)) ctx.fillText(String(l.n), 34, l.y + l.h / 2);
+    return c.toDataURL("image/jpeg", 0.75);
   };
 
   const applyReply = (r: TutorReply) => {
-    const clampX = (v: number) => Math.max(0, Math.min(PAGE_W - 10, v));
-    const clampY = (v: number) => Math.max(0, Math.min(PAGE_H - 10, v));
+    const p = pagesRef.current[piRef.current];
+    const lines = inkLines(p.strokes);
+    const byN = (n: number) => lines.find((l) => l.n === n) ?? lines[lines.length - 1];
     let t = performance.now() + 150;
     const items: AIItem[] = [];
     for (const m of r.mistakes) {
-      items.push({ kind: "mark", id: uid(), x: clampX(m.x), y: clampY(m.y), w: Math.max(20, m.w), h: Math.max(20, m.h), note: m.note, born: t });
+      const l = byN(m.line);
+      if (!l || p.ai.some((a) => a.kind === "mark" && Math.abs(a.x - l.x) < 12 && Math.abs(a.y - l.y) < 12)) continue; // already circled
+      items.push({ kind: "mark", id: uid(), x: l.x, y: l.y, w: Math.max(30, l.w), h: Math.max(30, l.h), note: m.note, born: t });
       t += 600 + m.note.length * 30;
     }
-    for (const w of r.writes) {
-      items.push({ kind: "write", id: uid(), x: clampX(w.x), y: clampY(Math.max(30, w.y)), text: w.text, size: writeSize(w.size), color: AI_INK, born: t });
-      t += w.text.length * 38 + 150;
-    }
     for (const k of r.ticks) {
-      items.push({ kind: "tick", id: uid(), x: clampX(k.x), y: clampY(k.y), born: t });
+      const l = byN(k.line);
+      if (!l || p.ai.some((a) => a.kind === "tick" && Math.abs(a.y - (l.y + l.h / 2)) < 20)) continue; // already ticked
+      items.push({ kind: "tick", id: uid(), x: Math.min(PAGE_W - 40, l.x + l.w + 40), y: l.y + l.h / 2, born: t });
       t += 400;
     }
-    for (const g of r.graphs) {
-      const w = Math.min(g.w, PAGE_W - 20), h = Math.min(g.h, PAGE_H - 20);
-      items.push({
-        kind: "graph", id: uid(), x: Math.max(10, Math.min(PAGE_W - w - 10, g.x)), y: Math.max(10, Math.min(PAGE_H - h - 10, g.y)),
-        w, h, expressions: g.expressions, xmin: g.xmin, xmax: g.xmax, ymin: g.ymin, ymax: g.ymax, title: g.title, born: t,
-      });
-      t += 1300;
+    // tutor writing goes on the ruled lines right under everything already on the page
+    const SIZE = 40;
+    let x = leftEdge(lines);
+    let y = nextBaseline(contentBottom({ ...p, ai: [...p.ai, ...items] }, lines));
+    const writeLines = r.writes.flatMap((w) => w.split("\n")).map((w) => w.trim()).filter(Boolean);
+    if (y + (writeLines.length - 1) * 56 > PAGE_H - 30) {
+      // page is full underneath: use the right-hand column next to the latest work
+      x = 560;
+      y = nextBaseline(Math.max(120, (lines[lines.length - 1]?.y ?? 200) - 60));
     }
-    if (items.length) updatePage((p) => ({ ...p, ai: [...p.ai, ...items] }));
+    for (const text of writeLines) {
+      items.push({ kind: "write", id: uid(), x, y: Math.min(y, PAGE_H - 20), text, size: SIZE, color: AI_INK, born: t });
+      t += text.length * 38 + 150;
+      y += 56;
+    }
+    for (const g of r.graphs) {
+      const w = 440, h = 320;
+      let gx = leftEdge(lines), gy = y - 30;
+      if (gy + h > PAGE_H - 20) { gx = PAGE_W - w - 20; gy = Math.max(20, PAGE_H - h - 20); }
+      items.push({ kind: "graph", id: uid(), x: gx, y: gy, w, h, expressions: g.expressions, xmin: g.xmin, xmax: g.xmax, ymin: g.ymin, ymax: g.ymax, title: g.title, born: t });
+      t += 1300;
+      y = gy + h + 60;
+    }
+    if (items.length) updatePage((q) => ({ ...q, ai: [...q.ai, ...items] }));
   };
 
   const callTutor = useCallback(async (trigger: Trigger, transcript?: string) => {
@@ -317,6 +344,7 @@ export default function Notebook() {
           history: chatRef.current.slice(-8).map(({ role, text }) => ({ role, text })),
           roast: settingsRef.current.roast,
           lang: settingsRef.current.lang,
+          lineCount: inkLines(p.strokes).length,
         }),
       });
       const data = await res.json();
@@ -350,6 +378,8 @@ export default function Notebook() {
       if (now - lastCallAtRef.current < MIN_GAP_MS) return;
       const p = pagesRef.current[piRef.current];
       if (!p || p.strokes.length < 3) return;
+      if (Math.abs(p.strokes.length - strokesAtCheckRef.current) < MIN_NEW_STROKES) return;
+      strokesAtCheckRef.current = p.strokes.length;
       callTutor("idle");
     }, 800);
     return () => clearInterval(iv);
@@ -378,10 +408,10 @@ export default function Notebook() {
         const text = utterBuf.current.trim();
         utterBuf.current = "";
         setHeard("");
-        if (text.split(/\s+/).length >= 2) {
-          const direct = /\b(coretan|tutor|help|stuck|tolong)\b/i.test(text);
-          callTutor(direct ? "ask" : "voice", text);
-        }
+        // only spend an API call on speech that sounds like it's meant for the tutor
+        const direct = /\b(coretan|tutor|help|stuck|tolong|check|hint|solve|finish|graph|explain)\b/i.test(text);
+        const question = /\b(how|what|why|which|where|when|is this|is it|can you|could you|should i|do i|don'?t (understand|get)|confused|macam mana|bagaimana|apa|kenapa|betul tak|tak faham)\b/i.test(text);
+        if (text.split(/\s+/).length >= 2 && (direct || question)) callTutor(direct ? "ask" : "voice", text);
       }, 1300);
     };
     rec.onerror = (ev: any) => {

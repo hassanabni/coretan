@@ -62,7 +62,7 @@ export function drawPaper(ctx: CanvasRenderingContext2D, page: Page, bgImg: HTML
     ctx.fillStyle = "#e9ebef";
     ctx.fillRect(0, y - 3, PAGE_W, 6);
     ctx.fillStyle = "#9aa1ad";
-    ctx.fillText(`page ${k + 1}`, PAGE_W - 16, y + 22);
+    ctx.fillText(`page ${k + 1}`, PAGE_W - 16, y + 64); // below the page's delete button
   }
   ctx.restore();
 }

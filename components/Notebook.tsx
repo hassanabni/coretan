@@ -16,6 +16,9 @@ const MIN_NEW_STROKES = 3; // only look again after real new writing
 const DIRECT_RE = /\b(coretan|tutor|help|stuck|check|hint|solve|finish|graph|explain|tolong|bantu|semak|periksa|selesaikan|siapkan|habiskan|graf|lukis|petunjuk|cikgu|jawapan|ajar)\b/i;
 const QUESTION_RE = /\b(how|what|why|which|where|when|is this|is it|can you|could you|should i|do i|don'?t (understand|get)|confused|macam ?mana|camne|camana|bagaimana|apa|apakah|kenapa|mengapa|betul (tak|ke|kah)|salah (tak|ke)|tak (faham|paham|tahu|reti)|tidak faham|boleh|nak buat|soalan|berapa|cara)\b/i;
 
+// iPad reports a fingertip as ~30-70px wide; a resting palm is much bigger
+const PALM = 90;
+
 const PEN_COLORS = ["#1b1b1f", "#6a2c91"];
 
 /* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/refs, react-hooks/set-state-in-effect, react-hooks/purity */
@@ -57,6 +60,8 @@ export default function Notebook() {
   const scale = fitScale * zoom;
   const [delMenu, setDelMenu] = useState(false);
   const [delArmed, setDelArmed] = useState<"page" | "topic" | null>(null);
+  const [sheetArmed, setSheetArmed] = useState<number | null>(null);
+  useEffect(() => { if (sheetArmed === null) return; const t = setTimeout(() => setSheetArmed(null), 3500); return () => clearTimeout(t); }, [sheetArmed]);
   const [viewH, setViewH] = useState(800);
   const [scrollInfo, setScrollInfo] = useState({ frac: 0, can: false });
   const [panelOpen, setPanelOpen] = useState(true);
@@ -83,6 +88,7 @@ export default function Notebook() {
   const [penOnly, setPenOnly] = useState(() => typeof localStorage !== "undefined" && localStorage.getItem("coretan.penOnly") === "1");
   const penOnlyRef = useRef(penOnly);
   penOnlyRef.current = penOnly;
+  const choosePenMode = (on: boolean) => { try { localStorage.setItem("coretan.penManual", "1"); } catch {} setPenMode(on); };
   const setPenMode = (on: boolean) => { setPenOnly(on); penOnlyRef.current = on; try { localStorage.setItem("coretan.penOnly", on ? "1" : "0"); } catch {} };
   const activePtrRef = useRef<number | null>(null); // the one pointer allowed to draw right now
   const dirtyRef = useRef(true);
@@ -325,11 +331,11 @@ export default function Notebook() {
 
   // a touch is ignored if Pencil-only is on, or if it's big (a palm) or a second finger
   const rejectTouch = (e: React.PointerEvent) =>
-    e.pointerType === "touch" && (penOnlyRef.current || !e.isPrimary || Math.max(e.width || 0, e.height || 0) > 40);
+    e.pointerType === "touch" && (penOnlyRef.current || !e.isPrimary);
 
   const onPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
-    if (e.pointerType === "touch" && Math.max(e.width || 0, e.height || 0) <= 40) {
+    if (e.pointerType === "touch" && Math.max(e.width || 0, e.height || 0) <= PALM) {
       touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touchesRef.current.size === 2) {
         // two fingers = pinch zoom: cancel any finger scroll / finger stroke that just started
@@ -346,7 +352,7 @@ export default function Notebook() {
     // Pencil-only: one finger scrolls the notebook (palms, i.e. big touches, and touches right after
     // the pencil was writing are ignored so a resting hand doesn't scroll the page)
     if (e.pointerType === "touch" && penOnlyRef.current) {
-      const palm = Math.max(e.width || 0, e.height || 0) > 40;
+      const palm = Math.max(e.width || 0, e.height || 0) > PALM;
       if (!palm && e.isPrimary && activePtrRef.current === null && Date.now() - lastPenAtRef.current > 400 && wrapRef.current) {
         scrollGestureRef.current = { id: e.pointerId, y: e.clientY, top: wrapRef.current.scrollTop, x: e.clientX, left: wrapRef.current.scrollLeft };
         try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch {}
@@ -355,7 +361,7 @@ export default function Notebook() {
     }
     if (e.pointerType === "pen") {
       lastPenAtRef.current = Date.now();
-      if (!penOnlyRef.current) setPenMode(true);
+      if (!penOnlyRef.current && localStorage.getItem("coretan.penManual") !== "1") setPenMode(true);
       // a palm that landed first and started a stroke: throw that stroke away, the pen wins
       if (activePtrRef.current !== null && activePtrRef.current !== e.pointerId) { drawingRef.current = null; activePtrRef.current = null; }
     }
@@ -801,7 +807,7 @@ export default function Notebook() {
               className={`h-8 w-8 rounded-full border-2 ${tool === "pen" && color === c ? "border-blue-500 scale-110" : "border-white"} shadow`} style={{ background: c }} />
           ))}
           <Btn on={tool === "eraser"} onClick={() => setTool("eraser")} title="Eraser (E)">Eraser</Btn>
-          <Btn on={penOnly} onClick={() => setPenMode(!penOnly)} title="Pencil only: your hand can rest on the screen. Turns on automatically when you use an Apple Pencil.">{penOnly ? "✍️ Pencil only" : "👆 Finger draws"}</Btn>
+          <Btn on={penOnly} onClick={() => choosePenMode(!penOnly)} title="Pencil only: your hand can rest on the screen. Turns on automatically when you use an Apple Pencil.">{penOnly ? "✍️ Pencil only" : "👆 Finger draws"}</Btn>
           <Btn onClick={undo} title="Undo (Ctrl+Z)">Undo</Btn>
           <Btn onClick={() => { if (confirmClear()) { updatePage((p) => ({ ...p, strokes: [], ai: [] })); versionRef.current++; checkedVersionRef.current = versionRef.current; } }}>Clear</Btn>
         </div>
@@ -877,6 +883,28 @@ export default function Notebook() {
             onLostPointerCapture={onPointerUp}
             onPointerLeave={(e) => { if (e.pointerType === "mouse") onPointerUp(e); }}
           />
+          {(() => {
+            const p = pages[pi];
+            const n = p ? Math.ceil(pageH(p) / PAGE_H) : 1;
+            if (!p || n < 2) return null;
+            const used = (k: number) => {
+              const y0 = k * PAGE_H, y1 = y0 + PAGE_H;
+              return p.strokes.some((st) => st.points.some((q) => q[1] >= y0 && q[1] < y1)) ||
+                p.ai.some((a) => a.y >= y0 && a.y < y1) || (!!p.bgRect && p.bgRect.y < y1 && p.bgRect.y + p.bgRect.h > y0);
+            };
+            return Array.from({ length: n }, (_, k) => {
+              const armed = sheetArmed === k, empty = !used(k);
+              return (
+                <button key={k}
+                  onClick={() => { if (armed) { deleteSheet(k); setSheetArmed(null); } else setSheetArmed(k); }}
+                  title={`Delete page ${k + 1}`}
+                  className={`absolute z-10 h-9 rounded-full text-sm shadow-md border transition ${armed ? "bg-red-600 text-white border-red-600 px-3" : empty ? "bg-white/95 text-zinc-500 border-zinc-200 px-3" : "bg-white/90 text-zinc-500 border-zinc-200 w-9"}`}
+                  style={{ top: k * PAGE_H * scale + 8, right: 8 }}>
+                  {armed ? `Delete page ${k + 1}?` : empty ? "🗑 empty page" : "🗑"}
+                </button>
+              );
+            });
+          })()}
           </div>
         </div>
           {scrollInfo.can && (

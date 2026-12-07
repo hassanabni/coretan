@@ -40,7 +40,7 @@ The default is **guide, don't give away.** It only writes full solutions when sh
 
 - **Real notebook feel.** Pressure-sensitive ink (Apple Pencil on iPad) with palm rejection ("Pencil only", like GoodNotes), ruled paper, pens, eraser, undo. Everything is saved locally on her device.
 - **Topics that scroll.** One notebook per topic ("Probability", "Differentiation"…). Scroll down like a real exercise book; a new page is added automatically as she writes, and the tutor's answers always go *below* the work, never on top of it.
-- **Select, move, duplicate.** Draw a loop around any writing to move it, copy a question to practise it again, or delete it.
+- **Select, move, duplicate.** Drag a box over any writing (like a Mac screenshot) to move it, copy a question to practise it again, or delete it.
 - **Homework on the page.** Upload or paste a photo of the worksheet and work underneath it.
 - **Background listening** with Web Speech (English / Malay). The AI is only called when what she says sounds like a question or a request.
 - **Spoken replies** via text-to-speech, plus a chat log in the side panel.

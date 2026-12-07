@@ -46,14 +46,16 @@ export default function Notebook() {
   const [chat, setChat] = useState<ChatMsg[]>([]);
   const [tool, setToolRaw] = useState<"pen" | "eraser" | "select">("pen");
   // lasso selection: which strokes / tutor items are selected, and their bounding box
-  type Sel = { strokes: Set<string>; ai: Set<string>; box: { x: number; y: number; w: number; h: number } };
+  // rectangle selection, like Cmd+Shift+4 on a Mac: drag corner to corner, then drag inside to move
+  type Rect = { x: number; y: number; w: number; h: number };
+  type Sel = { strokes: Set<string>; ai: Set<string>; box: Rect; area: Rect };
   const [sel, setSelState] = useState<Sel | null>(null);
   const selRef = useRef<Sel | null>(null);
   const setSel = (v: Sel | null) => { selRef.current = v; setSelState(v); };
-  const lassoRef = useRef<Point[] | null>(null);
+  const marqueeRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const moveRef = useRef<{ x: number; y: number; dx: number; dy: number } | null>(null);
   const [moving, setMoving] = useState(false);
-  const setTool = (t: "pen" | "eraser" | "select") => { setToolRaw(t); if (t !== "select") { setSel(null); lassoRef.current = null; } };
+  const setTool = (t: "pen" | "eraser" | "select") => { setToolRaw(t); if (t !== "select") { setSel(null); marqueeRef.current = null; } };
   const [color, setColor] = useState(PEN_COLORS[0]);
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
@@ -291,16 +293,23 @@ export default function Notebook() {
         drawAI(ctx, p.ai, now, handFont.current);
       }
       if (drawingRef.current) drawStroke(ctx, drawingRef.current);
-      const lasso = lassoRef.current;
-      if (lasso && lasso.length > 1) {
-        ctx.save(); ctx.setLineDash([10, 8]); ctx.strokeStyle = "#2b59c3"; ctx.lineWidth = 2.5; ctx.fillStyle = "rgba(43,89,195,0.06)";
-        ctx.beginPath(); ctx.moveTo(lasso[0][0], lasso[0][1]); for (const q of lasso) ctx.lineTo(q[0], q[1]); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
-      }
-      if (sl) {
-        const b = sl.box, dx = mv?.dx ?? 0, dy = mv?.dy ?? 0;
-        ctx.save(); ctx.setLineDash([12, 8]); ctx.strokeStyle = "#2b59c3"; ctx.lineWidth = 2.5; ctx.fillStyle = "rgba(43,89,195,0.05)";
-        ctx.fillRect(b.x - 12 + dx, b.y - 12 + dy, b.w + 24, b.h + 24); ctx.strokeRect(b.x - 12 + dx, b.y - 12 + dy, b.w + 24, b.h + 24); ctx.restore();
-      }
+      const mq = marqueeRef.current;
+      const drawRect = (r: { x: number; y: number; w: number; h: number }, dim: boolean) => {
+        ctx.save();
+        if (dim) { // grey out everything outside the rectangle, like the Mac screenshot tool
+          ctx.fillStyle = "rgba(20,24,33,0.10)";
+          ctx.beginPath(); ctx.rect(0, 0, PAGE_W, pageH(p)); ctx.rect(r.x, r.y, r.w, r.h); ctx.fill("evenodd");
+        }
+        ctx.fillStyle = "rgba(43,89,195,0.07)"; ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.strokeStyle = "#2b59c3"; ctx.lineWidth = 2.5; ctx.setLineDash(dim ? [] : [12, 7]); ctx.strokeRect(r.x, r.y, r.w, r.h);
+        ctx.setLineDash([]); ctx.fillStyle = "#fff";
+        for (const [cx, cy] of [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]]) {
+          ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+      };
+      if (mq) drawRect({ x: Math.min(mq.x0, mq.x1), y: Math.min(mq.y0, mq.y1), w: Math.abs(mq.x1 - mq.x0), h: Math.abs(mq.y1 - mq.y0) }, true);
+      if (sl) { const a = sl.area; drawRect({ x: a.x + (mv?.dx ?? 0), y: a.y + (mv?.dy ?? 0), w: a.w, h: a.h }, false); }
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
@@ -348,14 +357,6 @@ export default function Notebook() {
     if (a.kind === "tick") return { x0: a.x - 16, y0: a.y - 22, x1: a.x + 26, y1: a.y + 16 };
     return { x0: a.x, y0: a.y, x1: a.x + a.w, y1: a.y + a.h };
   };
-  const inPoly = (x: number, y: number, poly: Point[]) => {
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const [xi, yi] = poly[i], [xj, yj] = poly[j];
-      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-    }
-    return inside;
-  };
   const boxOf = (p: Page, strokes: Set<string>, ai: Set<string>) => {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     const add = (b: { x0: number; y0: number; x1: number; y1: number }) => { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); };
@@ -363,13 +364,19 @@ export default function Notebook() {
     for (const a of p.ai) if (ai.has(a.id)) add(aiBox(a));
     return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
   };
-  const finishLasso = (poly: Point[]) => {
+  const finishMarquee = (m: { x0: number; y0: number; x1: number; y1: number }) => {
     const p = pagesRef.current[piRef.current];
-    if (poly.length < 3) { setSel(null); return; }
-    // a stroke is selected when most of its points are inside the loop
-    const strokes = new Set(p.strokes.filter((st) => st.points.filter(([x, y]) => inPoly(x, y, poly)).length >= st.points.length * 0.5).map((st) => st.id));
-    const ai = new Set(p.ai.filter((a) => { const b = aiBox(a); return inPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, poly); }).map((a) => a.id));
-    setSel(strokes.size || ai.size ? { strokes, ai, box: boxOf(p, strokes, ai) } : null);
+    const r = { x: Math.min(m.x0, m.x1), y: Math.min(m.y0, m.y1), w: Math.abs(m.x1 - m.x0), h: Math.abs(m.y1 - m.y0) };
+    if (r.w < 12 || r.h < 12) { setSel(null); return; } // just a tap
+    const inR = (x: number, y: number) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+    // a stroke is selected when most of it is inside the rectangle
+    const strokes = new Set(p.strokes.filter((st) => st.points.filter(([x, y]) => inR(x, y)).length >= st.points.length * 0.5).map((st) => st.id));
+    const ai = new Set(p.ai.filter((a) => { const b = aiBox(a); return inR((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2); }).map((a) => a.id));
+    if (!strokes.size && !ai.size) { setSel(null); return; }
+    const box = boxOf(p, strokes, ai);
+    // the rectangle shown (and grabbed to move) covers both what she drew and what got selected
+    const x0 = Math.min(r.x, box.x - 10), y0 = Math.min(r.y, box.y - 10), x1 = Math.max(r.x + r.w, box.x + box.w + 10), y1 = Math.max(r.y + r.h, box.y + box.h + 10);
+    setSel({ strokes, ai, box, area: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } });
   };
   const shiftItems = (p: Page, sl: Sel, dx: number, dy: number, copy: boolean): Page => {
     const mvS = (st: Stroke): Stroke => ({ ...st, id: copy ? uid() : st.id, points: st.points.map(([x, y, pr]) => [x + dx, y + dy, pr] as Point) });
@@ -394,7 +401,8 @@ export default function Notebook() {
       const q = pagesRef.current[piRef.current];
       const strokes = new Set(q.strokes.filter((st) => !before.has(st.id)).map((st) => st.id));
       const ai = new Set(q.ai.filter((a) => !before.has(a.id)).map((a) => a.id));
-      setSel({ strokes, ai, box: boxOf(q, strokes, ai) });
+      const box = boxOf(q, strokes, ai);
+      setSel({ strokes, ai, box, area: { ...sl.area, y: sl.area.y + dy } });
       scrollToPageY(sl.box.y + dy);
     }, 60);
   };
@@ -471,11 +479,11 @@ export default function Notebook() {
     const pt = toPage(e);
     if (tool === "eraser") { eraseAt(pt); return; }
     if (tool === "select") {
-      const b = selRef.current?.box;
-      if (b && pt[0] > b.x - 24 && pt[0] < b.x + b.w + 24 && pt[1] > b.y - 24 && pt[1] < b.y + b.h + 24) {
-        moveRef.current = { x: pt[0], y: pt[1], dx: 0, dy: 0 }; // drag the selection
+      const a = selRef.current?.area;
+      if (a && pt[0] > a.x - 20 && pt[0] < a.x + a.w + 20 && pt[1] > a.y - 20 && pt[1] < a.y + a.h + 20) {
+        moveRef.current = { x: pt[0], y: pt[1], dx: 0, dy: 0 }; // grab anywhere inside and drag
         setMoving(true);
-      } else { setSel(null); lassoRef.current = [pt]; }
+      } else { setSel(null); marqueeRef.current = { x0: pt[0], y0: pt[1], x1: pt[0], y1: pt[1] }; }
       return;
     }
     drawingRef.current = { id: uid(), points: [pt], color, size: 5 };
@@ -507,7 +515,7 @@ export default function Notebook() {
     if (tool === "select") {
       const pt = toPage(e);
       if (moveRef.current) { moveRef.current.dx = pt[0] - moveRef.current.x; moveRef.current.dy = pt[1] - moveRef.current.y; }
-      else if (lassoRef.current) lassoRef.current.push(pt);
+      else if (marqueeRef.current) { marqueeRef.current.x1 = pt[0]; marqueeRef.current.y1 = pt[1]; }
       dirtyRef.current = true;
       return;
     }
@@ -538,12 +546,12 @@ export default function Notebook() {
         updatePage((p) => shiftItems(p, sl, dx, dy, false));
         versionRef.current++;
         lastInkAtRef.current = Date.now();
-        setSel({ ...sl, box: { ...sl.box, x: sl.box.x + dx, y: sl.box.y + dy } });
+        setSel({ ...sl, box: { ...sl.box, x: sl.box.x + dx, y: sl.box.y + dy }, area: { ...sl.area, x: sl.area.x + dx, y: sl.area.y + dy } });
       }
       dirtyRef.current = true;
       return;
     }
-    if (lassoRef.current) { const poly = lassoRef.current; lassoRef.current = null; finishLasso(poly); return; }
+    if (marqueeRef.current) { const m = marqueeRef.current; marqueeRef.current = null; finishMarquee(m); dirtyRef.current = true; return; }
     const s = drawingRef.current;
     drawingRef.current = null;
     if (!s) return;
@@ -938,7 +946,7 @@ export default function Notebook() {
               className={`h-8 w-8 rounded-full border-2 ${tool === "pen" && color === c ? "border-blue-500 scale-110" : "border-white"} shadow`} style={{ background: c }} />
           ))}
           <Btn on={tool === "eraser"} onClick={() => setTool("eraser")} title="Eraser (E)">Eraser</Btn>
-          <Btn on={tool === "select"} onClick={() => setTool("select")} title="Select (S): draw a loop around writing to move, copy or delete it">⬚ Select</Btn>
+          <Btn on={tool === "select"} onClick={() => setTool("select")} title="Select (S): drag a box over writing, then drag inside the box to move it">⬚ Select</Btn>
           <Btn on={penOnly} onClick={() => choosePenMode(!penOnly)} title="Pencil only: your hand can rest on the screen. Turns on automatically when you use an Apple Pencil.">{penOnly ? "✍️ Pencil only" : "👆 Finger draws"}</Btn>
           <Btn onClick={undo} title="Undo (Ctrl+Z)">Undo</Btn>
           <Btn onClick={() => { if (confirmClear()) { updatePage((p) => ({ ...p, strokes: [], ai: [] })); versionRef.current++; checkedVersionRef.current = versionRef.current; } }}>Clear</Btn>
@@ -1006,7 +1014,7 @@ export default function Notebook() {
             style={{ width: PAGE_W * scale, height: pageH(pages[pi] ?? newPage()) * scale }}>
           <canvas
             ref={canvasRef}
-            style={{ position: "sticky", top: 0, display: "block", width: PAGE_W * scale, height: Math.min(viewH, pageH(pages[pi] ?? newPage()) * scale), touchAction: "none", cursor: tool === "eraser" ? "cell" : tool === "select" ? (moving ? "grabbing" : "default") : "crosshair" }}
+            style={{ position: "sticky", top: 0, display: "block", width: PAGE_W * scale, height: Math.min(viewH, pageH(pages[pi] ?? newPage()) * scale), touchAction: "none", cursor: tool === "eraser" ? "cell" : tool === "select" ? (moving ? "grabbing" : sel ? "move" : "crosshair") : "crosshair" }}
             className="rounded-md"
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
@@ -1017,7 +1025,7 @@ export default function Notebook() {
           />
           {sel && !moving && (
             <div className="absolute z-20 flex gap-1 rounded-2xl bg-zinc-900/90 p-1 shadow-xl"
-              style={{ left: Math.max(4, Math.min((PAGE_W - 330) * scale, (sel.box.x - 12) * scale)), top: Math.max(4, (sel.box.y - 12) * scale - 52) }}>
+              style={{ left: Math.max(4, Math.min((PAGE_W * scale) - 300, sel.area.x * scale)), top: sel.area.y * scale > 60 ? sel.area.y * scale - 56 : (sel.area.y + sel.area.h) * scale + 8 }}>
               <button onClick={duplicateSel} className="h-10 px-3 rounded-xl text-sm text-white hover:bg-white/15">⧉ Duplicate</button>
               <button onClick={deleteSel} className="h-10 px-3 rounded-xl text-sm text-white hover:bg-white/15">🗑 Delete</button>
               <button onClick={() => setSel(null)} className="h-10 px-3 rounded-xl text-sm text-white/80 hover:bg-white/15">Done</button>

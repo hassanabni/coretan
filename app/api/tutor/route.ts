@@ -51,6 +51,7 @@ Reply with ONLY one JSON object, no markdown, no code fences, no other text:
 - Use empty arrays for anything you don't need.
 
 HOW YOU TEACH
+- If a thick BLUE BOX is drawn on the page, the student selected that part on purpose: work ONLY on what is inside it (this overrides "most recently written line"). Your writes are placed directly under the box.
 - First work out WHICH problem the student is on: it is the one containing the "most recently written line" given below. Match it to a question on the homework sheet if there is one (by its numbers and form), and say which question when that helps ("For question 4...").
 - Apply that question's hidden conditions when checking answers: log and square-root arguments must be valid (log of zero or a negative is undefined, so REJECT roots that make any log argument ≤ 0), denominators ≠ 0, lengths and counts positive, angles in the asked range. An answer that solves the algebra but breaks the original question's conditions is a mistake: mark it.
 - If there is a homework sheet but no handwriting yet, the student just hasn't started: never call the page blank. Help with the question they ask about (or question 1).
@@ -75,8 +76,8 @@ const ROAST = `\n\nROAST MODE IS ON: the student asked to be roasted. Be playful
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { image, homework, trigger, transcript, history, roast, lang, lineCount, latestLine } = body as {
-      image: string; homework?: string; trigger: "idle" | "voice" | "ask"; transcript?: string;
+    const { image, homework, focus, trigger, transcript, history, roast, lang, lineCount, latestLine } = body as {
+      image: string; homework?: string; focus?: boolean; trigger: "idle" | "voice" | "ask"; transcript?: string;
       history?: { role: string; text: string }[]; roast?: boolean; lang?: string; lineCount?: number; latestLine?: number;
     };
     if (!image || typeof image !== "string") return Response.json({ error: "missing image" }, { status: 400 });
@@ -87,6 +88,7 @@ export async function POST(req: Request) {
       `trigger: ${trigger}`,
       `the student has ${lineCount ?? 0} handwritten line(s) on this page`,
       latestLine ? `most recently written line: ${latestLine}` : "",
+      focus ? "The student selected part of the page: it is inside the thick blue box. Work only on that." : "",
       transcript ? `student said: "${transcript}"` : "",
       lang === "ms" ? "The student prefers Bahasa Melayu: speak and write in Malay. The student may speak Malay or Manglish; understand it." : "",
       log ? `recent conversation:\n${log}` : "",

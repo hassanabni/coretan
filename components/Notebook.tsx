@@ -638,8 +638,12 @@ export default function Notebook() {
 
   /* ---------- snapshot + tutor call ---------- */
   // the tutor sees one sheet-sized window of the long page, ending a little below the latest work
-  const snapWindow = (p: Page) => {
+  const snapWindow = (p: Page, focus?: Rect) => {
     const H = pageH(p);
+    if (focus) { // keep the whole selected box in view, with room for context above it
+      const y0 = Math.max(0, Math.min(H - PAGE_H, focus.y + focus.h + 250 - PAGE_H, focus.y - 40));
+      return { y0, h: Math.min(PAGE_H, H) };
+    }
     const lines = inkLines(p.strokes);
     const n = latestLine(p.strokes, lines);
     const l = lines.find((q) => q.n === n);
@@ -647,8 +651,8 @@ export default function Notebook() {
     const y0 = Math.max(0, Math.min(H - PAGE_H, anchor - 1050));
     return { y0, h: Math.min(PAGE_H, H) };
   };
-  const snapshot = (p: Page): string => {
-    const { y0, h } = snapWindow(p);
+  const snapshot = (p: Page, focus?: Rect): string => {
+    const { y0, h } = snapWindow(p, focus);
     const c = document.createElement("canvas");
     c.width = PAGE_W; c.height = h; // full resolution: small handwritten digits need it
     const ctx = c.getContext("2d")!;
@@ -662,6 +666,10 @@ export default function Notebook() {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const l of inkLines(p.strokes)) ctx.fillText(String(l.n), 34, l.y + l.h / 2);
+    if (focus) { // the part the student selected
+      ctx.strokeStyle = "#1d4ed8"; ctx.lineWidth = 5; ctx.setLineDash([]);
+      ctx.strokeRect(focus.x - 6, focus.y - 6, focus.w + 12, focus.h + 12);
+    }
     return c.toDataURL("image/jpeg", 0.85);
   };
 
@@ -689,8 +697,26 @@ export default function Notebook() {
     if (top < w.scrollTop + 40 || top > w.scrollTop + w.clientHeight - 120) w.scrollTo({ top: Math.max(0, top - w.clientHeight * 0.3), behavior: "smooth" });
   };
 
-  const applyReply = (r: TutorReply) => {
-    const p = pagesRef.current[piRef.current];
+  const applyReply = (r: TutorReply, focus?: Rect) => {
+    let p = pagesRef.current[piRef.current];
+    const SIZE = 40, GAP = 56;
+    let below: number | null = null, fx = 0;
+    if (focus && (r.writes.length || r.graphs.length)) {
+      // make room under the selected box: push everything below it down, like inserting lines
+      fx = Math.max(80, focus.x + 4);
+      const nWrite = r.writes.flatMap((w) => w.split("\n")).map((w) => w.trim()).filter(Boolean).flatMap((w) => wrapText(w, SIZE, PAGE_W - fx - 40)).length;
+      const need = Math.ceil((nWrite * GAP + r.graphs.length * 360 + 70) / GAP) * GAP;
+      below = focus.y + focus.h;
+      const cut = below + 4;
+      const top = (st: Stroke) => { let m = Infinity; for (const q of st.points) m = Math.min(m, q[1]); return m; };
+      p = {
+        ...p,
+        strokes: p.strokes.map((st) => (top(st) > cut ? { ...st, points: st.points.map(([x, y, pr]) => [x, y + need, pr] as Point) } : st)),
+        ai: p.ai.map((a) => ((a.kind === "write" ? a.y - a.size * 0.8 : a.y) > cut ? { ...a, y: a.y + need } : a)),
+        bgRect: p.bgRect && p.bgRect.y > cut ? { ...p.bgRect, y: p.bgRect.y + need } : p.bgRect,
+        h: pageH(p) + need,
+      };
+    }
     const lines = inkLines(p.strokes);
     const byN = (n: number) => lines.find((l) => l.n === n) ?? lines[lines.length - 1];
     let t = performance.now() + 150;
@@ -709,9 +735,8 @@ export default function Notebook() {
     }
     // tutor writing goes on the ruled lines under EVERYTHING already on the page (homework, her work,
     // earlier answers). Never beside it, so nothing overlaps. The page grows a sheet at a time to fit.
-    const SIZE = 40, GAP = 56;
-    const x = leftEdge(lines);
-    let y = nextBaseline(contentBottom({ ...p, ai: [...p.ai, ...items] }, lines));
+    const x = below !== null ? fx : leftEdge(lines);
+    let y = below !== null ? nextBaseline(below) : nextBaseline(contentBottom({ ...p, ai: [...p.ai, ...items] }, lines));
     const firstY = y;
     const writeLines = r.writes.flatMap((w) => w.split("\n")).map((w) => w.trim()).filter(Boolean)
       .flatMap((w) => wrapText(w, SIZE, PAGE_W - x - 40));
@@ -728,14 +753,17 @@ export default function Notebook() {
       y = nextBaseline(gy + h + 10);
     }
     const need = y + 200;
+    if (items.length || below !== null) {
+      const shifted = p;
+      updatePage((q) => ({ ...q, strokes: shifted.strokes, bgRect: shifted.bgRect, ai: [...shifted.ai, ...items], h: Math.max(pageH(shifted), Math.ceil(need / PAGE_H) * PAGE_H) }));
+    }
     if (items.length) {
-      updatePage((q) => ({ ...q, ai: [...q.ai, ...items], h: Math.max(pageH(q), Math.ceil(need / PAGE_H) * PAGE_H) }));
       const firstMark = items.find((it) => it.kind === "mark");
       setTimeout(() => scrollToPageY(firstMark ? firstMark.y : writeLines.length || r.graphs.length ? firstY - 60 : items[0].y), 120);
     }
   };
 
-  const callTutor = useCallback(async (trigger: Trigger, transcript?: string) => {
+  const callTutor = useCallback(async (trigger: Trigger, transcript?: string, focus?: Rect) => {
     if (busyRef.current) {
       // a button press / question must never be swallowed by a background check in flight
       if (trigger === "ask" && idleAbortRef.current) { idleAbortRef.current.abort(); idleAbortRef.current = null; busyRef.current = false; }
@@ -752,7 +780,7 @@ export default function Notebook() {
     if (transcript && trigger === "ask") setChat((c) => [...c, { role: "student", text: transcript, at: Date.now() }]);
     // the worksheet usually lives on an earlier page: send it along so the tutor knows the question
     let homework: string | undefined;
-    if (p.bg && p.bgRect && p.bgRect.y + p.bgRect.h * 0.6 < snapWindow(p).y0) homework = p.bg;
+    if (p.bg && p.bgRect && p.bgRect.y + p.bgRect.h * 0.6 < snapWindow(p, focus).y0) homework = p.bg;
     const lines = inkLines(p.strokes);
     try {
       const res = await fetch("/api/tutor", {
@@ -760,14 +788,15 @@ export default function Notebook() {
         signal: ctrl.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          image: snapshot(p),
+          image: snapshot(p, focus),
+          focus: !!focus,
           trigger,
           transcript,
           history: chatRef.current.slice(-8).map(({ role, text }) => ({ role, text })),
           roast: settingsRef.current.roast,
           lang: settingsRef.current.lang,
           lineCount: lines.length,
-          latestLine: latestLine(p.strokes, lines),
+          latestLine: focus ? (lines.filter((l) => l.y + l.h / 2 > focus.y && l.y + l.h / 2 < focus.y + focus.h).pop()?.n ?? latestLine(p.strokes, lines)) : latestLine(p.strokes, lines),
           homework,
         }),
       });
@@ -778,7 +807,7 @@ export default function Notebook() {
       if (r.should_respond || trigger === "ask") {
         if (transcript && trigger === "voice") setChat((c) => [...c, { role: "student", text: transcript, at: Date.now() }]);
         if (r.speech) setChat((c) => [...c, { role: "tutor", text: r.speech, at: Date.now() }]);
-        applyReply(r);
+        applyReply(r, focus);
         say(r.speech);
       }
     } catch (e) {
@@ -929,6 +958,13 @@ export default function Notebook() {
   };
 
   const quick = (q: string) => callTutor("ask", q);
+  const askAboutSel = (q: string) => {
+    const sl = selRef.current;
+    if (!sl) return;
+    const area = sl.area;
+    setSel(null);
+    callTutor("ask", q, area);
+  };
 
   /* ---------- UI ---------- */
 
@@ -1025,7 +1061,11 @@ export default function Notebook() {
           />
           {sel && !moving && (
             <div className="absolute z-20 flex gap-1 rounded-2xl bg-zinc-900/90 p-1 shadow-xl"
-              style={{ left: Math.max(4, Math.min((PAGE_W * scale) - 300, sel.area.x * scale)), top: sel.area.y * scale > 60 ? sel.area.y * scale - 56 : (sel.area.y + sel.area.h) * scale + 8 }}>
+              style={{ left: Math.max(4, Math.min((PAGE_W * scale) - 560, sel.area.x * scale)), top: sel.area.y * scale > 60 ? sel.area.y * scale - 56 : (sel.area.y + sel.area.h) * scale + 8 }}>
+              <button disabled={busy} onClick={() => askAboutSel("Solve the question inside the blue box completely, step by step.")} className="h-10 px-3 rounded-xl text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50">✨ Solve this</button>
+              <button disabled={busy} onClick={() => askAboutSel("Check only the working inside the blue box and mark anything wrong.")} className="h-10 px-3 rounded-xl text-sm text-white hover:bg-white/15 disabled:opacity-50">✓ Check</button>
+              <button disabled={busy} onClick={() => askAboutSel("Give me a hint for the next step of the question inside the blue box.")} className="h-10 px-3 rounded-xl text-sm text-white hover:bg-white/15 disabled:opacity-50">💡 Hint</button>
+              <span className="w-px bg-white/20 my-1" />
               <button onClick={duplicateSel} className="h-10 px-3 rounded-xl text-sm text-white hover:bg-white/15">⧉ Duplicate</button>
               <button onClick={deleteSel} className="h-10 px-3 rounded-xl text-sm text-white hover:bg-white/15">🗑 Delete</button>
               <button onClick={() => setSel(null)} className="h-10 px-3 rounded-xl text-sm text-white/80 hover:bg-white/15">Done</button>

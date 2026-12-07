@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AI_INK, drawAI, drawPaper, drawStroke, isAnimating } from "@/lib/render";
 import { contentBottom, inkLines, latestLine, leftEdge, nextBaseline } from "@/lib/layout";
-import { AIItem, ChatMsg, Page, PAGE_H, PAGE_W, Point, Stroke, Trigger, TutorReply } from "@/lib/types";
+import { AIItem, ChatMsg, Page, PAGE_H, PAGE_W, pageH, Point, Stroke, Trigger, TutorReply } from "@/lib/types";
 
 const uid = () => Math.random().toString(36).slice(2, 10);
-const newPage = (): Page => ({ id: uid(), bg: null, bgRect: null, strokes: [], ai: [] });
+const newPage = (title?: string): Page => ({ id: uid(), title, h: PAGE_H, bg: null, bgRect: null, strokes: [], ai: [] });
+const topicName = (p: Page | undefined, i: number) => p?.title?.trim() || `Topic ${i + 1}`;
 const STORE_KEY = "coretan.v1";
 const IDLE_MS = 5000; // pause before the watcher looks
 const MIN_GAP_MS = 12000; // never check more often than this (saves API credits)
@@ -17,7 +18,7 @@ const QUESTION_RE = /\b(how|what|why|which|where|when|is this|is it|can you|coul
 
 const PEN_COLORS = ["#1b1b1f", "#6a2c91"];
 
-/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/refs, react-hooks/set-state-in-effect */
+/* eslint-disable @typescript-eslint/no-explicit-any, react-hooks/refs, react-hooks/set-state-in-effect, react-hooks/purity */
 type SR = any;
 
 function loadState(): { pages: Page[]; chat: ChatMsg[] } {
@@ -52,11 +53,15 @@ export default function Notebook() {
   const [typed, setTyped] = useState("");
   const [error, setError] = useState("");
   const [scale, setScale] = useState(0.6);
+  const [viewH, setViewH] = useState(800);
   const [panelOpen, setPanelOpen] = useState(true);
   const [loaded, setLoaded] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null); // the scrolling notebook
+  const sheetRef = useRef<HTMLDivElement>(null); // full-height page box (canvas is sticky inside it)
+  const scrollGestureRef = useRef<{ id: number; y: number; top: number } | null>(null);
+  const lastPenAtRef = useRef(0);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -117,13 +122,15 @@ export default function Notebook() {
     if (!el) return;
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
-      setScale(Math.max(0.2, Math.min((r.width - 16) / PAGE_W, (r.height - 16) / PAGE_H)));
+      setScale(Math.max(0.3, Math.min((r.width - 24) / PAGE_W, 1.25))); // fit width, scroll down
+      setViewH(r.height);
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => { dirtyRef.current = true; }, [pages, pi, scale]);
+  useEffect(() => { dirtyRef.current = true; }, [pages, pi, scale, viewH]);
+  useEffect(() => { wrapRef.current?.scrollTo({ top: 0 }); }, [pi]); // new topic opens at the top
   useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [chat, busy]);
 
   /* ---------- render loop ---------- */
@@ -151,9 +158,13 @@ export default function Notebook() {
       dirtyRef.current = false;
       const dpr = window.devicePixelRatio || 1;
       const s = (cv.clientWidth / PAGE_W) * dpr;
-      if (cv.width !== Math.round(PAGE_W * s)) { cv.width = Math.round(PAGE_W * s); cv.height = Math.round(PAGE_H * s); }
+      const bw = Math.round(cv.clientWidth * dpr), bh = Math.round(cv.clientHeight * dpr);
+      if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+      // the canvas is only as tall as the screen; shift the drawing by how far we've scrolled
+      const sheet = sheetRef.current;
+      const offY = sheet ? (cv.getBoundingClientRect().top - sheet.getBoundingClientRect().top) / (cv.clientWidth / PAGE_W) : 0;
       const ctx = cv.getContext("2d")!;
-      ctx.setTransform(s, 0, 0, s, 0, 0);
+      ctx.setTransform(s, 0, 0, s, 0, -offY * s);
       drawPaper(ctx, p, getBg(p));
       for (const st of p.strokes) drawStroke(ctx, st);
       if (drawingRef.current) drawStroke(ctx, drawingRef.current);
@@ -188,9 +199,10 @@ export default function Notebook() {
 
   /* ---------- pointer input ---------- */
   const toPage = (e: React.PointerEvent): Point => {
-    const r = canvasRef.current!.getBoundingClientRect();
+    const r = sheetRef.current!.getBoundingClientRect();
+    const k = r.width / PAGE_W;
     const pressure = e.pointerType === "pen" ? (e.pressure || 0.5) : 0.5;
-    return [((e.clientX - r.left) / r.width) * PAGE_W, ((e.clientY - r.top) / r.height) * PAGE_H, pressure];
+    return [(e.clientX - r.left) / k, (e.clientY - r.top) / k, pressure];
   };
 
   const eraseAt = (pt: Point) => {
@@ -220,7 +232,18 @@ export default function Notebook() {
 
   const onPointerDown = (e: React.PointerEvent) => {
     e.preventDefault();
+    // Pencil-only: one finger scrolls the notebook (palms, i.e. big touches, and touches right after
+    // the pencil was writing are ignored so a resting hand doesn't scroll the page)
+    if (e.pointerType === "touch" && penOnlyRef.current) {
+      const palm = Math.max(e.width || 0, e.height || 0) > 40;
+      if (!palm && e.isPrimary && activePtrRef.current === null && Date.now() - lastPenAtRef.current > 400 && wrapRef.current) {
+        scrollGestureRef.current = { id: e.pointerId, y: e.clientY, top: wrapRef.current.scrollTop };
+        try { (e.target as HTMLElement).setPointerCapture(e.pointerId); } catch {}
+      }
+      return;
+    }
     if (e.pointerType === "pen") {
+      lastPenAtRef.current = Date.now();
       if (!penOnlyRef.current) setPenMode(true);
       // a palm that landed first and started a stroke: throw that stroke away, the pen wins
       if (activePtrRef.current !== null && activePtrRef.current !== e.pointerId) { drawingRef.current = null; activePtrRef.current = null; }
@@ -235,7 +258,14 @@ export default function Notebook() {
     drawingRef.current = { id: uid(), points: [pt], color, size: 5 };
   };
   const onPointerMove = (e: React.PointerEvent) => {
+    const sg = scrollGestureRef.current;
+    if (sg && e.pointerId === sg.id) {
+      if (activePtrRef.current !== null) { scrollGestureRef.current = null; return; } // pencil started: stop scrolling
+      wrapRef.current!.scrollTop = sg.top - (e.clientY - sg.y);
+      return;
+    }
     if (e.pointerId !== activePtrRef.current) return; // palms, hovering pencil, other fingers
+    if (e.pointerType === "pen") lastPenAtRef.current = Date.now();
     e.preventDefault();
     if (!(e.buttons & 1) && e.pointerType === "mouse") return;
     if (tool === "eraser") { if (e.buttons) eraseAt(toPage(e)); return; }
@@ -243,19 +273,23 @@ export default function Notebook() {
     if (!s) return;
     const co = (e.nativeEvent as PointerEvent).getCoalescedEvents?.();
     const evs = co && co.length ? co : [e.nativeEvent as PointerEvent];
-    const r = canvasRef.current!.getBoundingClientRect();
+    const r = sheetRef.current!.getBoundingClientRect();
+    const k = r.width / PAGE_W;
     for (const ev of evs) {
-      s.points.push([((ev.clientX - r.left) / r.width) * PAGE_W, ((ev.clientY - r.top) / r.height) * PAGE_H, ev.pointerType === "pen" ? ev.pressure || 0.5 : 0.5]);
+      s.points.push([(ev.clientX - r.left) / k, (ev.clientY - r.top) / k, ev.pointerType === "pen" ? ev.pressure || 0.5 : 0.5]);
     }
   };
   const onPointerUp = (e: React.PointerEvent) => {
+    if (scrollGestureRef.current?.id === e.pointerId) { scrollGestureRef.current = null; return; }
     if (e.pointerId !== activePtrRef.current) return; // a palm lifting must not end the pen stroke
+    if (e.pointerType === "pen") lastPenAtRef.current = Date.now();
     activePtrRef.current = null;
     const s = drawingRef.current;
     drawingRef.current = null;
     if (!s) return;
     if (s.points.length === 1) s.points.push([s.points[0][0] + 0.5, s.points[0][1] + 0.5, s.points[0][2]]);
-    updatePage((p) => ({ ...p, strokes: [...p.strokes, s] }));
+    const maxY = Math.max(...s.points.map((q) => q[1]));
+    updatePage((p) => ({ ...p, strokes: [...p.strokes, s], h: maxY > pageH(p) - 420 ? pageH(p) + PAGE_H : pageH(p) }));
     versionRef.current++;
     lastInkAtRef.current = Date.now();
   };
@@ -335,12 +369,22 @@ export default function Notebook() {
   };
 
   /* ---------- snapshot + tutor call ---------- */
+  // the tutor sees one sheet-sized window of the long page, ending a little below the latest work
+  const snapWindow = (p: Page) => {
+    const H = pageH(p);
+    const lines = inkLines(p.strokes);
+    const n = latestLine(p.strokes, lines);
+    const l = lines.find((q) => q.n === n);
+    const anchor = l ? l.y + l.h : 0;
+    const y0 = Math.max(0, Math.min(H - PAGE_H, anchor - 1050));
+    return { y0, h: Math.min(PAGE_H, H) };
+  };
   const snapshot = (p: Page): string => {
-    const k = 1; // full 1000x1400: small handwritten digits need the resolution
+    const { y0, h } = snapWindow(p);
     const c = document.createElement("canvas");
-    c.width = PAGE_W * k; c.height = PAGE_H * k;
+    c.width = PAGE_W; c.height = h; // full resolution: small handwritten digits need it
     const ctx = c.getContext("2d")!;
-    ctx.scale(k, k);
+    ctx.translate(0, -y0);
     drawPaper(ctx, p, getBg(p));
     for (const st of p.strokes) drawStroke(ctx, st);
     drawAI(ctx, p.ai, Number.MAX_SAFE_INTEGER, handFont.current);
@@ -351,6 +395,30 @@ export default function Notebook() {
     ctx.textBaseline = "middle";
     for (const l of inkLines(p.strokes)) ctx.fillText(String(l.n), 34, l.y + l.h / 2);
     return c.toDataURL("image/jpeg", 0.85);
+  };
+
+  // split tutor text into lines that fit the page width, in the tutor's handwriting font
+  const measureCtx = useRef<CanvasRenderingContext2D | null>(null);
+  const wrapText = (text: string, size: number, maxW: number): string[] => {
+    if (!measureCtx.current) measureCtx.current = document.createElement("canvas").getContext("2d");
+    const m = measureCtx.current!;
+    m.font = `${size}px ${handFont.current}`;
+    const out: string[] = [];
+    let line = "";
+    for (const word of text.split(/\s+/)) {
+      const t = line ? line + " " + word : word;
+      if (m.measureText(t).width > maxW && line) { out.push(line); line = word; } else line = t;
+    }
+    if (line) out.push(line);
+    return out;
+  };
+
+  const scrollToPageY = (y: number) => {
+    const w = wrapRef.current, sh = sheetRef.current;
+    if (!w || !sh) return;
+    const k = sh.getBoundingClientRect().width / PAGE_W;
+    const top = sh.offsetTop + y * k;
+    if (top < w.scrollTop + 40 || top > w.scrollTop + w.clientHeight - 120) w.scrollTo({ top: Math.max(0, top - w.clientHeight * 0.3), behavior: "smooth" });
   };
 
   const applyReply = (r: TutorReply) => {
@@ -371,30 +439,32 @@ export default function Notebook() {
       items.push({ kind: "tick", id: uid(), x: Math.min(PAGE_W - 40, l.x + l.w + 40), y: l.y + l.h / 2, born: t });
       t += 400;
     }
-    // tutor writing goes on the ruled lines right under everything already on the page
-    const SIZE = 40;
-    let x = leftEdge(lines);
+    // tutor writing goes on the ruled lines under EVERYTHING already on the page (homework, her work,
+    // earlier answers). Never beside it, so nothing overlaps. The page grows a sheet at a time to fit.
+    const SIZE = 40, GAP = 56;
+    const x = leftEdge(lines);
     let y = nextBaseline(contentBottom({ ...p, ai: [...p.ai, ...items] }, lines));
-    const writeLines = r.writes.flatMap((w) => w.split("\n")).map((w) => w.trim()).filter(Boolean);
-    if (y + (writeLines.length - 1) * 56 > PAGE_H - 30) {
-      // page is full underneath: use the right-hand column next to the latest work
-      x = 560;
-      y = nextBaseline(Math.max(120, (lines[lines.length - 1]?.y ?? 200) - 60));
-    }
+    const firstY = y;
+    const writeLines = r.writes.flatMap((w) => w.split("\n")).map((w) => w.trim()).filter(Boolean)
+      .flatMap((w) => wrapText(w, SIZE, PAGE_W - x - 40));
     for (const text of writeLines) {
-      items.push({ kind: "write", id: uid(), x, y: Math.min(y, PAGE_H - 20), text, size: SIZE, color: AI_INK, born: t });
+      items.push({ kind: "write", id: uid(), x, y, text, size: SIZE, color: AI_INK, born: t });
       t += text.length * 38 + 150;
-      y += 56;
+      y += GAP;
     }
     for (const g of r.graphs) {
       const w = 440, h = 320;
-      let gx = leftEdge(lines), gy = y - 30;
-      if (gy + h > PAGE_H - 20) { gx = PAGE_W - w - 20; gy = Math.max(20, PAGE_H - h - 20); }
-      items.push({ kind: "graph", id: uid(), x: gx, y: gy, w, h, expressions: g.expressions, xmin: g.xmin, xmax: g.xmax, ymin: g.ymin, ymax: g.ymax, title: g.title, born: t });
+      const gy = y - 20;
+      items.push({ kind: "graph", id: uid(), x: Math.min(x, PAGE_W - w - 20), y: gy, w, h, expressions: g.expressions, xmin: g.xmin, xmax: g.xmax, ymin: g.ymin, ymax: g.ymax, title: g.title, born: t });
       t += 1300;
-      y = gy + h + 60;
+      y = nextBaseline(gy + h + 10);
     }
-    if (items.length) updatePage((q) => ({ ...q, ai: [...q.ai, ...items] }));
+    const need = y + 200;
+    if (items.length) {
+      updatePage((q) => ({ ...q, ai: [...q.ai, ...items], h: Math.max(pageH(q), Math.ceil(need / PAGE_H) * PAGE_H) }));
+      const firstMark = items.find((it) => it.kind === "mark");
+      setTimeout(() => scrollToPageY(firstMark ? firstMark.y : writeLines.length || r.graphs.length ? firstY - 60 : items[0].y), 120);
+    }
   };
 
   const callTutor = useCallback(async (trigger: Trigger, transcript?: string) => {
@@ -414,11 +484,7 @@ export default function Notebook() {
     if (transcript && trigger === "ask") setChat((c) => [...c, { role: "student", text: transcript, at: Date.now() }]);
     // the worksheet usually lives on an earlier page: send it along so the tutor knows the question
     let homework: string | undefined;
-    if (!p.bg) {
-      const ps = pagesRef.current, i0 = piRef.current;
-      for (let i = i0 - 1; i >= 0 && !homework; i--) if (ps[i].bg) homework = ps[i].bg!;
-      for (let i = i0 + 1; i < ps.length && !homework; i++) if (ps[i].bg) homework = ps[i].bg!;
-    }
+    if (p.bg && p.bgRect && p.bgRect.y + p.bgRect.h * 0.6 < snapWindow(p).y0) homework = p.bg;
     const lines = inkLines(p.strokes);
     try {
       const res = await fetch("/api/tutor", {
@@ -551,7 +617,7 @@ export default function Notebook() {
         const blank = !cur.bg && !cur.strokes.length && !cur.ai.length;
         if (blank) updatePage((p) => ({ ...p, bg: url, bgRect }));
         else {
-          setPages((ps) => [...ps, { ...newPage(), bg: url, bgRect }]);
+          setPages((ps) => [...ps, { ...newPage("Homework"), bg: url, bgRect }]);
           setPi(pagesRef.current.length);
         }
         setChat((cc) => [...cc, { role: "tutor", text: "Got your homework! Start writing below it. Ask me anything, or just work and I'll keep an eye out.", at: Date.now() }]);
@@ -617,10 +683,22 @@ export default function Notebook() {
           <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) addHomework(f); e.target.value = ""; }} />
         </div>
         <div className="flex items-center gap-1">
-          <Btn onClick={() => setPi((i) => Math.max(0, i - 1))}>‹</Btn>
-          <span className="text-sm tabular-nums w-14 text-center">{pi + 1} / {pages.length}</span>
-          <Btn onClick={() => setPi((i) => Math.min(pages.length - 1, i + 1))}>›</Btn>
-          <Btn onClick={() => { setPages((ps) => [...ps, newPage()]); setPi(pages.length); }} title="New page">+ Page</Btn>
+          <Btn onClick={() => setPi((i) => Math.max(0, i - 1))} title="Previous topic">‹</Btn>
+          <input
+            value={pages[pi]?.title ?? ""}
+            placeholder={topicName(undefined, pi)}
+            onChange={(e) => { const v = e.target.value; setPages((ps) => ps.map((q, i) => (i === pi ? { ...q, title: v } : q))); }}
+            title="Topic name: tap to rename (e.g. Probability)"
+            className="h-10 w-36 px-2 rounded-xl border border-zinc-200 bg-white text-sm text-center font-medium outline-none focus:border-zinc-400 select-text"
+          />
+          <span className="text-xs tabular-nums text-zinc-500 w-9 text-center">{pi + 1}/{pages.length}</span>
+          <Btn onClick={() => setPi((i) => Math.min(pages.length - 1, i + 1))} title="Next topic">›</Btn>
+          <Btn onClick={() => {
+            const H = pageH(pagesRef.current[piRef.current]);
+            updatePage((q) => ({ ...q, h: H + PAGE_H }), false);
+            setTimeout(() => scrollToPageY(H + 20), 60);
+          }} title="Add a blank page at the bottom of this topic">+ Page</Btn>
+          <Btn onClick={() => { setPages((ps) => [...ps, newPage()]); setPi(pages.length); }} title="Start a new topic">+ Topic</Btn>
         </div>
         <div className="ml-auto flex items-center gap-1">
           <Btn on={panelOpen} onClick={() => setPanelOpen((o) => !o)}>Tutor</Btn>
@@ -629,11 +707,14 @@ export default function Notebook() {
 
       <div className="flex-1 flex min-h-0">
         {/* page */}
-        <div ref={wrapRef} className="flex-1 min-w-0 flex items-center justify-center p-2 relative" style={{ touchAction: "none" }}>
+        <div className="flex-1 min-w-0 relative">
+        <div ref={wrapRef} data-scroll className="absolute inset-0 overflow-y-auto overflow-x-hidden" style={{ touchAction: "pan-y" }} onScroll={() => { dirtyRef.current = true; }}>
+          <div ref={sheetRef} className="relative mx-auto my-3 rounded-md shadow-[0_6px_30px_rgba(0,0,0,0.12)] bg-[#fffdf7]"
+            style={{ width: PAGE_W * scale, height: pageH(pages[pi] ?? newPage()) * scale }}>
           <canvas
             ref={canvasRef}
-            style={{ width: PAGE_W * scale, height: PAGE_H * scale, touchAction: "none", cursor: tool === "eraser" ? "cell" : "crosshair" }}
-            className="rounded-md shadow-[0_6px_30px_rgba(0,0,0,0.12)] bg-white"
+            style={{ position: "sticky", top: 0, display: "block", width: PAGE_W * scale, height: Math.min(viewH, pageH(pages[pi] ?? newPage()) * scale), touchAction: "none", cursor: tool === "eraser" ? "cell" : "crosshair" }}
+            className="rounded-md"
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -641,6 +722,8 @@ export default function Notebook() {
             onLostPointerCapture={onPointerUp}
             onPointerLeave={(e) => { if (e.pointerType === "mouse") onPointerUp(e); }}
           />
+          </div>
+        </div>
           {(busy || heard) && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-zinc-900/90 text-white text-sm px-4 py-2 rounded-full shadow-lg max-w-[80%] truncate">
               {busy ? "✍️ Coretan is thinking…" : `🎙️ ${heard}`}

@@ -72,7 +72,7 @@ function aiBottom(a: AIItem): number {
 
 /** Baseline of the next free ruled line under `y`. */
 export function nextBaseline(y: number): number {
-  return Math.ceil((y + 22) / RULE) * RULE - 10;
+  return Math.ceil((y + 42) / RULE) * RULE - 10; // leave room for capital letters above the baseline
 }
 
 export function leftEdge(lines: InkLine[]): number {

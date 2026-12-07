@@ -1,6 +1,6 @@
 import { getStroke } from "perfect-freehand";
 import { compile } from "./expr";
-import { AIGraph, AIItem, Page, PAGE_H, PAGE_W, Stroke } from "./types";
+import { AIGraph, AIItem, Page, PAGE_H, PAGE_W, pageH, Stroke } from "./types";
 
 export const AI_INK = "#2b59c3"; // tutor writes in "pen blue"
 export const MARK_RED = "#e5383b";
@@ -42,22 +42,35 @@ export function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke) {
 }
 
 export function drawPaper(ctx: CanvasRenderingContext2D, page: Page, bgImg: HTMLImageElement | null) {
+  const H = pageH(page);
   ctx.fillStyle = "#fffdf7";
-  ctx.fillRect(0, 0, PAGE_W, PAGE_H);
+  ctx.fillRect(0, 0, PAGE_W, H);
   if (bgImg && page.bgRect) {
     const r = page.bgRect;
     ctx.drawImage(bgImg, r.x, r.y, r.w, r.h);
     // ruled lines only below the homework image
-    drawLines(ctx, r.y + r.h + 20);
+    drawLines(ctx, r.y + r.h + 20, H);
   } else {
-    drawLines(ctx, 120);
+    drawLines(ctx, 120, H);
   }
+  // sheet breaks: the topic is one long scrolling notebook made of sheets
+  ctx.save();
+  ctx.font = "15px system-ui, sans-serif";
+  ctx.textAlign = "right";
+  for (let k = 1; k * PAGE_H < H; k++) {
+    const y = k * PAGE_H;
+    ctx.fillStyle = "#e9ebef";
+    ctx.fillRect(0, y - 3, PAGE_W, 6);
+    ctx.fillStyle = "#9aa1ad";
+    ctx.fillText(`page ${k + 1}`, PAGE_W - 16, y + 22);
+  }
+  ctx.restore();
 }
 
-function drawLines(ctx: CanvasRenderingContext2D, fromY: number) {
+function drawLines(ctx: CanvasRenderingContext2D, fromY: number, H: number) {
   ctx.strokeStyle = "#dbe7f5";
   ctx.lineWidth = 1.5;
-  for (let y = Math.ceil(fromY / 56) * 56; y < PAGE_H; y += 56) {
+  for (let y = Math.ceil(fromY / 56) * 56; y < H; y += 56) {
     ctx.beginPath();
     ctx.moveTo(0, y);
     ctx.lineTo(PAGE_W, y);
@@ -66,7 +79,7 @@ function drawLines(ctx: CanvasRenderingContext2D, fromY: number) {
   ctx.strokeStyle = "#f3c4c4";
   ctx.beginPath();
   ctx.moveTo(70, 0);
-  ctx.lineTo(70, PAGE_H);
+  ctx.lineTo(70, H);
   ctx.stroke();
 }
 

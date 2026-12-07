@@ -24,11 +24,15 @@ export type AIItem = AIWrite | AIMark | AITick | AIGraph;
 
 export type Page = {
   id: string;
+  title?: string; // topic name, e.g. "Probability"
+  h?: number; // page height: grows a sheet (PAGE_H) at a time as you write
   bg: string | null; // dataURL of uploaded homework
   bgRect: { x: number; y: number; w: number; h: number } | null;
   strokes: Stroke[];
   ai: AIItem[];
 };
+
+export const pageH = (p: Page) => Math.max(PAGE_H, p.h ?? PAGE_H);
 
 export type ChatMsg = { role: "student" | "tutor"; text: string; at: number };
 

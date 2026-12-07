@@ -20,17 +20,21 @@ Browser (Next.js + canvas)
   ├─ Web Speech API: speech-to-text (always-on mic) + text-to-speech
   └─ on pause / question → snapshot of the page (JPEG) ──► /api/tutor
                                                              │
-/api/tutor (Next.js route) ── Claude (vision + structured output) ──┘
-  returns { should_respond, speech, writes[], mistakes[], ticks[], graphs[] }
-  with pixel coordinates on the page → animated back onto the canvas
+/api/tutor (Next.js route) ── ILMU (ilmu-glm-5.3, Malaysia's own LLM) ──┘
+  returns { should_respond, speech, writes[], mistakes[{line}], ticks[{line}], graphs[] }
+  the app groups strokes into numbered lines and lays everything out itself
 ```
 
 ## Run it
 ```bash
 npm install
-echo "ANTHROPIC_API_KEY=sk-ant-..." > .env.local
+cat > .env.local <<EOF
+ILMU_API_KEY=your-ilmu-key
+ILMU_BASE_URL=https://api.ilmu.ai/anthropic
+ILMU_MODEL=ilmu-glm-5.3
+EOF
 npm run dev
 ```
-Optional: `CLAUDE_MODEL` (default `claude-opus-5-5`).
+Uses ILMU's Anthropic-compatible endpoint. Optional `ILMU_ASK_MODEL` sets a different model for direct questions.
 
 Built for ILMUcode: Jom Bina 2026.

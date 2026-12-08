@@ -1,8 +1,8 @@
-# ✏️ Coretan: the maths tutor that lives inside your notebook
+# ✏️ Coretan: a proactive maths agent that lives inside your notebook
 
 > *Coretan* (Malay): scribbles, rough working. The messy page where the real maths happens.
 
-**Live app:** https://coretan-nine.vercel.app
+**Live app:** https://coretan-nine.vercel.app (no login: tap **📄 Demo worksheet** and **❓ How it works** in the side panel)
 **Built for:** my sister, who revises maths at home with nobody around to ask when she gets stuck.
 **Powered by:** [ILMU](https://ilmu.ai), Malaysia's own LLM (`ilmu-glm-5.3`).
 
@@ -25,7 +25,14 @@ It's slow, it breaks her focus, and it teaches her to copy instead of think.
 
 ## The idea
 
-**Put the tutor inside the notebook.** She writes the way she always does. Coretan watches quietly and only speaks up when it matters:
+**Put an agent inside the notebook.** Not a chatbot you have to feed screenshots, but an agent that works *with* her on the page:
+
+- **Perceives:** it reads her live handwriting (numbered into lines), the worksheet and what she says out loud.
+- **Decides:** on every pause it decides on its own *whether* to intervene: a definite mistake, a finished answer, or stay silent.
+- **Acts:** it acts directly on the page through a small set of actions: circle a line, tick a line, write working, plot a graph, speak a hint.
+- **Grounded and safe:** the model chooses *which line* and *what to do*; deterministic app code decides *where*, plots graphs exactly and validates every reply.
+
+She writes the way she always does. Coretan only speaks up when it matters:
 
 | She does this | Coretan does this |
 |---|---|
@@ -112,6 +119,13 @@ lib/
   parse.ts              pulls the JSON out of a reply (and rescues a cut-off one)
   types.ts              shared types
 ```
+
+## Try it as a judge (30 seconds)
+
+1. Open https://coretan-nine.vercel.app. The **How it works** guide opens on the first visit.
+2. Tap **📄 Load demo worksheet**.
+3. Under it, write `(x + 3)(x − 3) = 16`, then `x² = 25`, then `x = 5 or x = −5`. Stop writing for ~5 seconds: the agent circles x = −5 (log of a negative).
+4. Tap **Select**, drag a box around a question, tap **✨ Solve this**. Then try **Graph it** and **Bahasa Melayu**.
 
 ## Run it locally
 

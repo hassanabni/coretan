@@ -6,8 +6,8 @@ const geist = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const hand = Shantell_Sans({ variable: "--font-hand", subsets: ["latin"], weight: ["400", "500"] }); // clear, upright handwriting: maths stays readable
 
 export const metadata: Metadata = {
-  title: "Coretan: AI maths tutor inside your notebook",
-  description: "Write maths by hand. Coretan watches quietly, flags mistakes, gives hints, finishes calculations in handwriting and draws graphs.",
+  title: "Coretan: the maths agent inside your notebook",
+  description: "A proactive maths agent powered by ILMU. Write by hand; Coretan perceives the page, decides when to step in, and circles mistakes, writes working and plots graphs right in your notebook.",
 };
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1, maximumScale: 1, userScalable: false };

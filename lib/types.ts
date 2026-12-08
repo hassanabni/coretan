@@ -1,5 +1,5 @@
 // Logical page size. Everything (strokes, AI annotations, snapshots) lives in
-// this coordinate space, so coordinates Claude returns map 1:1 onto the page.
+// this coordinate space, so coordinates map 1:1 onto the page.
 export const PAGE_W = 1000;
 export const PAGE_H = 1400;
 

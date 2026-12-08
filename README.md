@@ -6,6 +6,9 @@
 **Built for:** my sister, who revises maths at home with nobody around to ask when she gets stuck.
 **Powered by:** [ILMU](https://ilmu.ai), Malaysia's own LLM (`ilmu-glm-5.3`).
 
+> *"It's really useful. Before, I had to go to ChatGPT, take screenshots, and then ask for help or the correct answer. Now I can do it more easily, and even store this permanently in notes."*
+> (my sister, after using Coretan for her maths homework)
+
 ---
 
 ## The problem
@@ -79,7 +82,7 @@ The default is **guide, don't give away.** It only writes full solutions when sh
 - **The AI says *which line*; the app decides *where*.** Vision models are good at reading maths but bad at pixel coordinates. So Coretan numbers the handwriting lines itself and the model only answers "line 3 has the mistake". Placement is then always exact.
 - **Graphs are computed, not drawn by the model.** The model returns expressions like `x^3 - 6x^2 + 9x + 1` plus a viewing window. The app plots them precisely with its own parser (`lib/expr.ts`).
 - **Quiet by default.** A tutor that talks every 5 seconds is annoying, and it's expensive too. The watcher only fires after a 5-second pause, at most once every 12 seconds, and only if she has written something new. The model is told to return `should_respond: false` unless there's a definite mistake or a finished answer.
-- **Cheap on credits.** Small JPEG snapshots (800×1120), short JSON replies, voice calls gated by keywords ("macam mana", "how", "check", "tolong", …), and only the last 6 chat messages are sent.
+- **Cheap on credits.** One JPEG snapshot of only the part of the page she is working on, short JSON replies, voice calls gated by keywords ("macam mana", "how", "check", "tolong", …), and only the last 6 chat messages are sent.
 - **Never trust the student's arithmetic.** The prompt makes the model re-do every step itself before marking, and its spoken words must agree with what it circled.
 
 ## Tech stack
@@ -100,11 +103,13 @@ app/
   page.tsx              entry: renders the notebook (client-only)
   api/tutor/route.ts    the tutor: prompt, ILMU call, JSON validation
 components/
+  ClientNotebook.tsx    loads the notebook in the browser only
   Notebook.tsx          canvas, pens, pages, watcher, mic, chat panel
 lib/
   layout.ts             groups strokes into numbered lines, finds free space
   render.ts             paper, ink, animated handwriting, circles, ticks, graphs
   expr.ts               safe maths expression parser for graphs
+  parse.ts              pulls the JSON out of a reply (and rescues a cut-off one)
   types.ts              shared types
 ```
 
@@ -122,7 +127,7 @@ EOF
 npm run dev        # http://localhost:3000
 ```
 
-Optional: `ILMU_ASK_MODEL` uses a different model for direct questions only. Without `ILMU_API_KEY`, the route falls back to `ANTHROPIC_API_KEY` and Claude.
+Optional: `ILMU_ASK_MODEL` uses a different ILMU model for direct questions only (the background watcher stays on `ILMU_MODEL`).
 
 ## Best on
 
@@ -132,6 +137,17 @@ Optional: `ILMU_ASK_MODEL` uses a different model for direct questions only. Wit
 ## Privacy
 
 Pages are stored only in the browser (localStorage). A snapshot of the current page is sent to the tutor **only** when it's triggered. Coretan never uploads audio itself: speech is transcribed by the browser's built-in speech service, and only the text of a question is sent to the tutor.
+
+## Tested by the person it's for
+
+My sister used Coretan on her real maths homework on an iPad with Apple Pencil. Everything she ran into was fixed during the build:
+
+- her palm drew on the page and scrolled it → **Pencil-only mode with palm rejection**
+- toolbar buttons ignored Pencil taps while her hand rested on the screen → **buttons react on pointer-up**
+- answers overlapped the worksheet → **answers always go below the work, and the page grows**
+- the tutor accepted x = −5 in a log equation → **it now checks each question's hidden conditions**
+- Malay voice questions were missed → **Malay trigger words and an `ms-MY` voice**
+- fingers wouldn't draw in Finger mode → **fixed fingertip detection**
 
 ## Limitations and what's next
 

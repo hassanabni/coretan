@@ -4,13 +4,12 @@ import { extractJson, salvage } from "@/lib/parse";
 
 export const maxDuration = 60;
 
-// ILMU (YTL AI Labs) exposes an Anthropic-compatible endpoint, so the same SDK works.
-// To run on Claude instead, set ANTHROPIC_API_KEY and leave ILMU_* unset.
+// ILMU (YTL AI Labs) exposes an Anthropic-compatible Messages endpoint, so the standard SDK works with its base URL.
 const client = new Anthropic({
-  apiKey: process.env.ILMU_API_KEY || process.env.ANTHROPIC_API_KEY,
-  baseURL: process.env.ILMU_API_KEY ? process.env.ILMU_BASE_URL || "https://api.ilmu.ai/anthropic" : undefined,
+  apiKey: process.env.ILMU_API_KEY,
+  baseURL: process.env.ILMU_BASE_URL || "https://api.ilmu.ai/anthropic",
 });
-const MODEL = process.env.ILMU_MODEL || (process.env.ILMU_API_KEY ? "ilmu-mini-v3.3" : "claude-opus-5-5");
+const MODEL = process.env.ILMU_MODEL || "ilmu-glm-5.3";
 // optional stronger model for direct questions only (the background watcher stays on the cheap one)
 const ASK_MODEL = process.env.ILMU_ASK_MODEL || MODEL;
 

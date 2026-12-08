@@ -1159,7 +1159,7 @@ export default function Notebook() {
                   ["Hint", "Give me a hint for the next step."],
                   ["Check my work", "Check my working so far and mark anything wrong."],
                   ["Finish it", "Finish the calculation for me in my notebook, step by step."],
-                  ["Graph it", "Draw a graph for this problem."],
+                  ["Graph it", "Draw a graph for the problem I just wrote."],
                 ].map(([l, q]) => (
                   <button key={l} disabled={busy} onClick={() => quick(q)} className="text-xs px-2.5 py-1.5 rounded-full bg-zinc-100 hover:bg-zinc-200 disabled:opacity-50">{l}</button>
                 ))}

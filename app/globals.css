@@ -18,3 +18,8 @@ canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 
 .no-scrollbar { scrollbar-width: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* clickable things show a hand cursor (Tailwind 4 no longer does this for buttons) */
+button, [role="button"], a[href], label[for], select, input[type="file"] { cursor: pointer; }
+[role="scrollbar"] { cursor: grab; }
+[role="scrollbar"]:active { cursor: grabbing; }

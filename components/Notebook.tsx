@@ -903,7 +903,7 @@ export default function Notebook() {
     try {
       const blob = await (await fetch("/demo-worksheet.png")).blob();
       addHomework(blob);
-      setTimeout(() => setChat((cc) => [...cc, { role: "tutor", text: "Try this: under the worksheet, write Q4 as (x + 3)(x − 3) = 16, then x² = 25, then x = 5 or x = −5, and stop writing for a few seconds. Watch what I do. Then box Q2 with Select and tap ✨ Solve this.", at: Date.now() }]), 400);
+      setTimeout(() => setChat((cc) => [...cc, { role: "tutor", text: "Try this: under the worksheet, write  Q4: x = 5 or x = −5  and stop writing for 5 seconds. Then box a question with Select and tap ✨ Solve this.", at: Date.now() }]), 400);
     } catch { setError("Couldn't load the demo worksheet. Check your connection."); }
   };
 
@@ -1207,49 +1207,34 @@ function confirmClear() {
 }
 
 const GUIDE_STEPS: [string, string, string][] = [
-  ["📄", "Load a worksheet", "Tap Demo worksheet below (or 📷 Homework for your own). It sits at the top of the page like a printed sheet."],
-  ["✏️", "Write like on paper", "Work underneath with Apple Pencil, a finger or a mouse. Pencil only mode rejects your palm, so you can rest your hand."],
-  ["👀", "The agent watches", "Each time you pause, Coretan reads the page, works out which question you are on and re-does every step itself."],
-  ["🔴", "It decides when to step in", "Definite mistake? It circles the exact line in red and says a one-line hint. Correct answer? A green tick. Otherwise it stays quiet."],
-  ["⬚", "Stuck? Select → Solve this", "Drag a box around any question, then tap ✨ Solve this, ✓ Check or 💡 Hint. The working is handwritten right under it."],
-  ["📈", "Graph it, ask out loud, BM", "Graph it plots the curve on your page. Turn on the mic and ask normally, in English or Bahasa Melayu."],
+  ["📄", "Load the demo worksheet", "One tap, button below."],
+  ["✏️", "Write under it, then pause", "The agent reads your page and circles real mistakes."],
+  ["✨", "Stuck? Select → Solve this", "Box a question and it writes the working underneath."],
 ];
 
 function Guide({ onClose, onDemo }: { onClose: () => void; onDemo: () => void }) {
   return (
     <div className="fixed inset-0 z-50 bg-zinc-900/40 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
-      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-[640px] max-h-[92dvh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
-      <div data-scroll className="flex-1 overflow-y-auto p-6 pb-2 select-text">
+      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-[460px] p-6" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-4">
           <div>
-            <div className="text-xs font-semibold tracking-widest text-blue-600 uppercase">How it works</div>
-            <h2 className="text-2xl font-semibold mt-1">Coretan: a maths agent inside your notebook</h2>
-            <p className="text-sm text-zinc-500 mt-1">It perceives your handwriting, decides when to help, and acts directly on the page. Powered by ILMU.</p>
+            <h2 className="text-2xl font-semibold">How Coretan works</h2>
+            <p className="text-sm text-zinc-500 mt-1">A maths agent that lives in your notebook.</p>
           </div>
           <button onClick={onClose} aria-label="Close" className="h-9 w-9 shrink-0 rounded-full bg-zinc-100 text-zinc-600 active:scale-95">✕</button>
         </div>
         <ol className="mt-5 space-y-3">
-          {GUIDE_STEPS.map(([icon, title, text], i) => (
-            <li key={title} className="flex gap-3 items-start">
-              <div className="h-9 w-9 shrink-0 rounded-xl bg-blue-50 grid place-items-center text-lg">{icon}</div>
-              <div><div className="font-medium text-sm"><span className="text-blue-600 mr-1">{i + 1}.</span>{title}</div><div className="text-sm text-zinc-600">{text}</div></div>
+          {GUIDE_STEPS.map(([icon, title, text]) => (
+            <li key={title} className="flex gap-3 items-center">
+              <div className="h-10 w-10 shrink-0 rounded-xl bg-blue-50 grid place-items-center text-lg">{icon}</div>
+              <div><div className="font-medium">{title}</div><div className="text-sm text-zinc-500">{text}</div></div>
             </li>
           ))}
         </ol>
-        <div className="mt-5 rounded-2xl bg-amber-50 border border-amber-200 p-4 text-sm">
-          <div className="font-semibold text-amber-900">Try it in 30 seconds</div>
-          <div className="text-amber-900/80 mt-1">Load the demo worksheet, then write under it:</div>
-          <div className="mt-2 font-mono text-[13px] text-zinc-800 leading-6">(x + 3)(x − 3) = 16<br />x² = 25<br />x = 5 or x = −5</div>
-          <div className="text-amber-900/80 mt-2">Stop writing for ~5 seconds. The agent catches the trap in question 4 (a log can&apos;t take a negative) and circles it.</div>
+        <div className="mt-5 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+          <b>Try:</b> under the worksheet write <span className="font-mono whitespace-nowrap">Q4: x = 5 or x = −5</span>, then wait 5 seconds.
         </div>
-        <div className="mt-4 rounded-2xl bg-zinc-50 border border-zinc-200 p-4 text-xs text-zinc-600">
-          <span className="font-semibold text-zinc-800">Under the hood: perceive → decide → act.</span> Coretan numbers your handwritten lines and sends a page snapshot to ILMU (ilmu-glm-5.3). The model decides <i>whether</i> to intervene and replies with structured actions: circle line 3, tick line 5, write these steps, plot this curve, say this hint. The app executes them precisely on the page.
-        </div>
-      </div>
-        <div className="flex gap-2 justify-end px-6 py-4 border-t border-zinc-100 bg-white">
-          <button onClick={onClose} className="h-11 px-5 rounded-xl bg-zinc-100 text-sm font-medium active:scale-95">Start writing</button>
-          <button onClick={onDemo} className="h-11 px-5 rounded-xl bg-blue-600 text-white text-sm font-medium shadow active:scale-95">📄 Load demo worksheet</button>
-        </div>
+        <button onClick={onDemo} className="mt-5 w-full h-12 rounded-xl bg-blue-600 text-white font-medium shadow active:scale-95">📄 Load demo worksheet</button>
       </div>
     </div>
   );

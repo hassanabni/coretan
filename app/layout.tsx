@@ -1,9 +1,9 @@
 import type { Metadata, Viewport } from "next";
-import { Caveat, Geist } from "next/font/google";
+import { Geist, Shantell_Sans } from "next/font/google";
 import "./globals.css";
 
 const geist = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
-const hand = Caveat({ variable: "--font-hand", subsets: ["latin"], weight: ["500", "700"] });
+const hand = Shantell_Sans({ variable: "--font-hand", subsets: ["latin"], weight: ["400", "500"] }); // clear, upright handwriting: maths stays readable
 
 export const metadata: Metadata = {
   title: "Coretan: AI maths tutor inside your notebook",

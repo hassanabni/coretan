@@ -699,7 +699,7 @@ export default function Notebook() {
 
   const applyReply = (r: TutorReply, focus?: Rect) => {
     let p = pagesRef.current[piRef.current];
-    const SIZE = 40, GAP = 56;
+    const SIZE = 30, GAP = 56;
     let below: number | null = null, fx = 0;
     if (focus && (r.writes.length || r.graphs.length)) {
       // make room under the selected box: push everything below it down, like inserting lines

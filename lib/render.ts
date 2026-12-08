@@ -225,7 +225,7 @@ export function drawAI(ctx: CanvasRenderingContext2D, items: AIItem[], now: numb
       ctx.ellipse(cx, cy, rx, ry, -0.04, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2.08 * p);
       ctx.stroke();
       if (it.note && age > 500) {
-        ctx.font = `26px ${hand}`;
+        ctx.font = `22px ${hand}`;
         ctx.fillStyle = MARK_RED;
         const tx = Math.min(cx + rx + 10, PAGE_W - 260);
         const ty = cx + rx + 10 > PAGE_W - 260 ? cy + ry + 30 : cy + 8;
@@ -233,7 +233,7 @@ export function drawAI(ctx: CanvasRenderingContext2D, items: AIItem[], now: numb
         let budget = Math.floor((age - 500) / 30);
         lines.forEach((ln, i) => {
           if (budget <= 0) return;
-          ctx.fillText(ln.slice(0, budget), tx, ty + i * 28);
+          ctx.fillText(ln.slice(0, budget), tx, ty + i * 26);
           budget -= ln.length;
         });
       }

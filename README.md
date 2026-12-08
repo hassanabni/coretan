@@ -3,6 +3,7 @@
 > *Coretan* (Malay): scribbles, rough working. The messy page where the real maths happens.
 
 **Live app:** https://coretan-nine.vercel.app (no login: tap **📄 Demo worksheet** and **❓ How it works** in the side panel)
+**Demo video (2 min):** https://drive.google.com/file/d/17-0gH7rTO0AHlTwCMbPJTYQ5Z6L0-42W/view
 **Built for:** my sister, who revises maths at home with nobody around to ask when she gets stuck.
 **Powered by:** [ILMU](https://ilmu.ai), Malaysia's own LLM (`ilmu-glm-5.3`).
 
